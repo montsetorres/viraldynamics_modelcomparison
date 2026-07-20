@@ -26,11 +26,17 @@ Find where profile crosses Wilks threshold (Δχ² = 3.84 for 95% CI).
 Same format and configuration as least squares method.
 
 ### Time-Dependent Model
-Free: β₀, β∞, k, δ, p, d + c, V₀, T₀ (optimized)
+**Free (by default):** β₀, β∞, k, δ, p, d + c, V₀, T₀
+**Fixed:** I₀ = 0
 
 ### Constant-Beta Model
-Free: β₀, δ, p + c, V₀, T₀
-Fixed: d = 0.031 /day
+**Free (by default):** β₀, δ, p, d + c, V₀, T₀
+**Fixed:** β∞, k, τ (inactive), I₀ = 0
+
+**Optional: Fix d at 0.031 /day**
+Edit `pl_priors_constant_beta.json` to change d from `"role": "free"` to `"role": "fixed", "value": 0.031`
+- Justification: Mohri et al. (2001); Vaidya et al. (2018, Table 1 median)
+- Reduces constant-beta model to 4 free parameters
 
 ## Usage
 

@@ -46,12 +46,14 @@ Expected file format (tab- or comma-separated):
 
 Column names are matched case-insensitively. Separator is auto-detected.
 
-Two model versions are run — I0 is always fixed (at 0); d is fixed in the
-constant-beta model only:
+Two model versions are run — I0 is always fixed (at 0):
 
   Model 1 — time_dependent  : beta0, beta_inf, k, tau, delta, p, d, c, V0, T0 free (10 params)
-  Model 2 — constant_beta   : beta0, delta, p, c, V0, T0 free (6 params;
-                               d fixed at 0.031; beta_inf / k / tau inactive)
+  Model 2 — constant_beta   : beta0, delta, p, d, c, V0, T0 free (7 params;
+                               beta_inf / k / tau inactive)
+
+By default, all parameters including d are FREE. Use --fix-d to fix d at 0.031 /day
+(literature value from Mohri et al. 2001, justified below).
 
 Outputs (written to results/least_squares_both_models_dfixed/):
 
@@ -670,12 +672,13 @@ def _save_comparison(rows: list[dict], csv_path: Path, txt_path: Path) -> None:
 # ── CLI ───────────────────────────────────────────────────────────────────────
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="LS fitting — both model versions, combined data file, d fixed in constant-beta")
+        description="LS fitting — both model versions, combined data file")
     p.add_argument("--data",      required=True,
                    help="Path to combined CSV/TSV with columns PIN, time, LogVL")
     p.add_argument("--config",    default=str(CONFIG_PATH))
-    p.add_argument("--d-fixed",   type=float, default=D_FIXED,
-                   help="Value to fix d at for the constant-beta model (default: 0.031/day)")
+    p.add_argument("--fix-d",     action="store_true",
+                   help="Fix d=0.031 /day (literature value from Mohri et al. 2001) in both models. "
+                        "By default, d is FREE and estimated from data.")
     p.add_argument("--pin-col",   default="PIN")
     p.add_argument("--time-col",  default="time")
     p.add_argument("--vl-col",    default="LogVL")
@@ -691,11 +694,12 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
-    # Allow overriding the fixed d value from the CLI without editing the script.
+    # Configure models: by default d is FREE. If --fix-d, fix d=0.031 in both models.
     model_configs = [dict(cfg) for cfg in MODEL_CONFIGS]
-    for cfg in model_configs:
-        if cfg["key"] == "constant_beta":
-            cfg["overrides"] = {"beta_mode": "constant", "fix": {"d": args.d_fixed}}
+    if args.fix_d:
+        for cfg in model_configs:
+            # Fix d in both time_dependent and constant_beta
+            cfg["overrides"] = {"fix": {"d": D_FIXED}}
 
     subjects = load_combined_csv(
         args.data,
@@ -709,8 +713,9 @@ def main() -> None:
     # Shared axis limits for all grid plots (same time & VL scale everywhere).
     xlim, ylim = _global_axis_limits(subjects)
 
+    d_status = f"d fixed at {D_FIXED} /day (Mohri et al. 2001)" if args.fix_d else "d FREE (estimated)"
     print(f"Method: {args.method}  |  starts: {args.n_starts}  "
-          f"|  seed: {args.seed}  |  d fixed (constant β): {args.d_fixed}\n")
+          f"|  seed: {args.seed}  |  {d_status}\n")
 
     # Collect AIC/BIC/R2 for both models to enable cross-model comparison.
     model_metrics: dict[str, dict] = {}

@@ -38,7 +38,7 @@ CHID46,16,5.0338
 
 ### Time-Dependent Model
 
-**Free parameters (10):**
+**Free parameters (10):** (by default)
 - β₀, β∞, k, δ, p, d: Same priors as ABC
 - τ: 1–30 days (continuous, unlike ABC grid search)
 - c, V₀, T₀: Free (unlike ABC where fixed)
@@ -48,12 +48,28 @@ CHID46,16,5.0338
 
 ### Constant-Beta Model
 
-**Free parameters (6):**
-- β₀, δ, p: From priors
+**Free parameters (7):** (by default)
+- β₀, δ, p, d: From priors
 - c, V₀, T₀: Free
-- d: **Fixed at 0.031 /day** (Mohri et al. 2001; matches Vaidya paper median)
+- β∞, k, τ: Inactive (constant β)
 
-This reduction (from 7 free in earlier versions) improves convergence and identifiability.
+**Optional: Fix d at 0.031 /day**
+
+Use `--fix-d` flag to fix d = 0.031 /day in **both models**:
+
+```bash
+python run_ls.py --data ../../data/example_data.csv --fix-d
+```
+
+**Justification for d = 0.031:**
+- Mohri et al. (2001) measured CD4+ T cell turnover rate: ~0.031 /day via in vivo deuterated-glucose labeling
+- Vaidya et al. (2018, Table 1) estimated median d = 0.032 /day from data
+- Fixes d for robustness; reduces constant-beta model to 6 free parameters
+
+**When to use `--fix-d`:**
+- Comparing with older analyses that fixed d
+- Constraining the parameter space for identifiability
+- Sensitivity analysis (test robustness to d assumptions)
 
 ## Settings & Parameters
 

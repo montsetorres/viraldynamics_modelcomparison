@@ -36,13 +36,18 @@ CHID46,20,5.9031
 
 ### Time-Dependent Model (Vaidya)
 
-**Free parameters (6):**
+**Free parameters (6):** (by default)
 - β₀ (log-uniform): Initial infectivity, 10⁻⁸ to 10⁻⁴
 - β∞ (log-uniform): Long-term infectivity, 10⁻¹⁰ to 10⁻⁵
 - k (uniform): Decay rate, 10⁻³ to 0.5 /day
 - δ (uniform): Infected cell death rate, 10⁻² to 2 /day
 - p (log-uniform): Viral production, 10² to 10⁶ virions/cell/day
 - d (uniform): Target cell turnover, 10⁻³ to 0.2 /day
+
+**Optional: Fix d at 0.031 /day**
+- Edit `abc_pipeline.py` and `abc_pipeline_constant.py` to remove d from PRIORS
+- Use literature value: Mohri et al. (2001) ~ 0.031 /day
+- See README for justification and usage
 
 **Grid search:**
 - τ (transition time): 1 to 30 days (1-day steps)
@@ -57,13 +62,17 @@ CHID46,20,5.9031
 
 ### Constant-Beta Model
 
-**Free parameters (4):**
+**Free parameters (4):** (by default)
 - β₀ (log-uniform): Constant infectivity, 10⁻⁸ to 10⁻⁴
-- δ, p, d: Same as above
+- δ, p, d: Same as time-dependent model
 
 **Fixed:**
 - c, V₀, T₀, I₀: Same as time-dependent
 - β∞, k, τ: Not applicable (constant β)
+
+**Optional: Fix d at 0.031 /day**
+- Reduces to 3 free parameters (β₀, δ, p)
+- See d parameter section above for justification
 
 ## Settings & Parameters
 

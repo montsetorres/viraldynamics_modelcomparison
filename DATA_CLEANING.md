@@ -11,7 +11,7 @@ This document describes data cleaning and preprocessing procedures for the Vaidy
 **Example Data:** `data/example_data.csv`
 
 **Origin:** Vaidya et al. (2018) experimental data
-- **Reference:** Vaidya NK, Ribeiro RM, Miller CJ, Perelson AS. Viral dynamics during acute SIV infection. *J Virol*. 2018.
+- **Reference:** Vaidya NK, Ribeiro RM, Miller CJ, Perelson AS. (2018). "Correlation between anti-gp41 antibodies and virus infectivity decay during primary HIV-1 infection." *J Virol* 92(11):e02075-17. DOI: 10.1128/JVI.02075-17
 - **Subjects:** CHID08, CHID32, CHID40, CHID46, CHID77, CHID79 (6 subjects from the paper)
 - **Observations:** Viral load measurements (log₁₀ copies/ml) at multiple timepoints post-infection
 - **Format:** PIN (patient ID), time (days post-infection), LogVL (log₁₀ copies/ml)

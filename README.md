@@ -18,7 +18,12 @@ The Vaidya model describes HIV-1 viral kinetics with a system of three coupled o
 - Free parameters: β₀, δ, p, d
 - Simpler comparison model
 
-Fixed parameters (paper values): c=23 /day, V₀=10⁻³ vRNA/ml, T₀=10⁴ cells/ml, I₀=0
+**Fixed parameters (paper values):** c=23 /day, V₀=10⁻³ vRNA/ml, T₀=10⁴ cells/ml, I₀=0
+
+**Target cell turnover (d):**
+- **Default:** FREE, estimated from data (uniform prior: 0.001–0.2 /day)
+- **Optional:** Fixed at 0.031 /day (literature value from Mohri et al. 2001)
+- See `D_PARAMETER_REFERENCE.md` for justification and how to fix it
 
 ### Mathematical Formulation
 
@@ -213,6 +218,7 @@ vaidya_viral_dynamics/
 ├── generate_synthetic_data.py     # Synthetic data generation from LS fits
 ├── DATA_CLEANING.md               # Data cleaning documentation
 ├── SYNTHETIC_DATA.md              # Synthetic data generation guide
+├── D_PARAMETER_REFERENCE.md       # Target cell turnover (d) parameter reference
 ├── MULTICORE_GUIDE.md             # Parallelization guide
 │
 └── results/                       # Output directory
@@ -236,7 +242,8 @@ All plots use grey-lavender palette:
 ## References
 
 **Primary Model:**
-- Vaidya NK, Ribeiro RM, Miller CJ, Perelson AS. (2018). "Viral dynamics during acute SIV infection." *J Virol*.
+- Vaidya NK, Ribeiro RM, Miller CJ, Perelson AS. (2018). "Correlation between anti-gp41 antibodies and virus infectivity decay during primary HIV-1 infection." *J Virol* 92(11):e02075-17.
+  DOI: 10.1128/JVI.02075-17
 
 **Inference Methods:**
 - ABC: Pritchard et al. (1999). "Inference of population structure using multilocus genotype data." *Genetics*, 155(2):945-959.
@@ -250,4 +257,4 @@ All plots use grey-lavender palette:
 
 **Status:** Final v1.0  
 **Updated:** 2026-07-20  
-**Example Data:** Vaidya et al. (2018), 6 subjects
+**Example Data:** Vaidya et al. (2018), 6 subjects from acute HIV-1 infection cohort

@@ -1,0 +1,30 @@
+{
+  "_comment": "Priors and model-version configuration for the profile-likelihood analysis of the Vaidya 2018 viral-dynamics model. Edit this file to change priors, fix/free parameters, or switch the model version. Distributions: 'uniform' (bounds on the linear scale) or 'loguniform' (bounds on the linear scale, sampled/optimised in log10 space). 'role' is 'free' (profiled and re-optimised) or 'fixed' (held at 'value'). Per the analysis spec, every parameter is free EXCEPT I0, which is fixed.",
+
+  "model": {
+    "name": "vaidya2018_time_dependent_infectivity",
+    "beta_mode": "time_dependent",
+    "_beta_mode_options": "time_dependent | constant. 'constant' makes beta(t)=beta0 for all t, which deactivates beta_inf, k and tau (they are dropped from the free set and the simulator is forced to a constant infectivity). 'time_dependent' uses the full Vaidya beta(t).",
+    "sigma_log10": 0.3,
+    "_sigma_log10": "Fixed Gaussian observation noise (standard deviation) on log10 viral load. Sets the absolute scale of the chi-square and therefore the width of the confidence intervals.",
+    "ci_levels": { "68": 1.0, "95": 3.84 },
+    "_ci_levels": "Wilks likelihood-ratio thresholds on delta-chi2 with 1 degree of freedom. 95% -> 3.84, 68% -> 1.00."
+  },
+
+  "parameters": {
+    "beta0":    { "role": "free",  "distribution": "loguniform", "lower": 1e-8,  "upper": 1e-4 },
+    "beta_inf": { "role": "free",  "distribution": "loguniform", "lower": 1e-10, "upper": 1e-5 },
+    "k":        { "role": "free",  "distribution": "uniform",    "lower": 1e-3,  "upper": 0.5  },
+    "tau":      { "role": "free",  "distribution": "uniform",    "lower": 0.0,   "upper": 30.0 },
+    "delta":    { "role": "free",  "distribution": "uniform",    "lower": 1e-2,  "upper": 2.0  },
+    "p":        { "role": "free",  "distribution": "loguniform", "lower": 1e2,   "upper": 1e6  },
+    "d":        { "role": "free",  "distribution": "uniform",    "lower": 1e-3,  "upper": 0.2  },
+    "c":        { "role": "free",  "distribution": "loguniform", "lower": 1.0,   "upper": 1e2  },
+    "V0":       { "role": "free",  "distribution": "loguniform", "lower": 1e-5,  "upper": 1e-1 },
+    "T0":       { "role": "free",  "distribution": "loguniform", "lower": 1e3,   "upper": 1e5  },
+    "I0":       { "role": "fixed", "value": 0.0 }
+  },
+
+  "constraints": ["beta_inf < beta0"],
+  "_constraints": "Hard constraints applied during optimisation. 'beta_inf < beta0' encodes the paper's premise that late-stage infectivity is lower than initial infectivity. Ignored automatically when beta_mode = 'constant'."
+}

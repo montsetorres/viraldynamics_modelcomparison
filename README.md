@@ -1,2 +1,253 @@
-# viraldynamics_modelcomparison
-A comprehensive Python framework for fitting and analyzing the Vaidya et al. (2018) viral dynamics model to HIV-1 patient data using multiple inference methods
+# Vaidya Viral Dynamics Model: Parameter Estimation & Analysis
+
+A comprehensive Python framework for fitting and analyzing the Vaidya *et al.* (2018) viral dynamics model to HIV-1 patient data using multiple inference methods.
+
+## Overview
+
+The Vaidya model describes HIV-1 viral kinetics with a system of three coupled ordinary differential equations capturing target cell dynamics, infected cell dynamics, and viral replication.
+
+### Model Versions
+
+**Time-Dependent Model (Vaidya et al. 2018):**
+- β(t) decays exponentially over time
+- Free parameters: β₀, β∞, k, δ, p, d (+ grid search over τ)
+- Captures declining infectivity over disease course
+
+**Constant-Beta Model:**
+- β(t) = β₀ (constant)
+- Free parameters: β₀, δ, p, d
+- Simpler comparison model
+
+Fixed parameters (paper values): c=23 /day, V₀=10⁻³ vRNA/ml, T₀=10⁴ cells/ml, I₀=0
+
+### Mathematical Formulation
+
+**ODE System (both models):**
+
+```
+dT/dt = d·T₀ - d·T - β(t)·T·V
+dI/dt = β(t)·T·V - δ·I
+dV/dt = p·I - c·V
+```
+
+Where:
+- T = target cells (CD4+ T cells), cells/ml
+- I = productively infected cells, cells/ml
+- V = free viral particles, copies/ml
+- β(t) = time-dependent infectivity rate, ml/(virion·day)
+- δ = infected cell death rate, 1/day
+- p = viral production rate, virions/(cell·day)
+- d = target cell turnover rate, 1/day
+- c = viral clearance rate, 1/day
+
+**Time-Dependent Infectivity:**
+
+```
+β(t) = β₀  if t ≤ τ
+β(t) = β∞ + (β₀ - β∞)·exp(-k·(t - τ))  if t > τ
+```
+
+Where:
+- β₀ = initial (peak) infectivity, ml/(virion·day)
+- β∞ = asymptotic infectivity, ml/(virion·day)
+- k = decay rate, 1/day
+- τ = transition time, days
+
+**Constant Infectivity:**
+
+```
+β(t) = β₀  for all t
+```
+
+**Observation Model (log-scale Gaussian):**
+
+```
+log₁₀(V_obs) ~ N(log₁₀(V_model(t; θ)), σ²)
+```
+
+Where σ = 0.3 log₁₀ units (fixed observation noise level)
+
+## Synthetic Data Generation
+
+Generate synthetic viral load trajectories from fitted parameters for validation and method testing:
+
+```bash
+# Generate synthetic data using both models
+python generate_synthetic_data.py --data data/example_data.csv
+
+# Constant-beta model only
+python generate_synthetic_data.py --data data/example_data.csv --model constant_beta
+
+# With custom noise level and time range
+python generate_synthetic_data.py --data data/example_data.csv --sigma 0.25 --t-max 120
+```
+
+**Output:**
+- `synthetic_data/ground_truth_<model>_v1.csv` — fitted parameters (ground truth)
+- `synthetic_data/synthetic_<model>_v1.csv` — noisy trajectories (long format)
+- `synthetic_data/<model>/<PIN>_synthetic.csv` — per-subject data
+
+**Pipeline:**
+1. Fit least squares to real data
+2. Generate noise-free trajectories from fitted parameters
+3. Add Gaussian noise (σ = 0.3 log₁₀, customizable)
+4. Save both noise-free and noisy observations
+
+## Methods
+
+### 1. Approximate Bayesian Computation (ABC)
+- Posterior distribution without explicit likelihood
+- Rejection sampling with tolerance on viral load distance
+- Output: Posterior samples, MAP & median estimates, AIC/BIC model comparison
+- Location: `methods/abc/`
+
+### 2. Least Squares (LS)
+- Maximum likelihood under Gaussian observation error
+- Nonlinear optimization with multi-start initialization
+- Output: Point estimates, residual analysis, model comparison
+- Location: `methods/least_squares/`
+
+### 3. Profile Likelihood (PL)
+- Identifiability analysis and Wilks confidence intervals
+- 1D profile chi-squared scans per parameter
+- **Features:** 
+  - Centering at MLE (global fit center)
+  - Centering at range middle (uniform prior middle)
+  - Functional relations along profiles
+- Output: CIs, identifiability classification, profile curves
+- Location: `methods/profile_likelihood/`
+
+### 4. Morris Elementary Effects Screening
+- Global sensitivity analysis and parameter influence ranking
+- One-at-a-time sampling design
+- Output: μ* (mean absolute effect), σ (interaction measure)
+- Location: `methods/morris_screening/`
+
+## Data Format
+
+All methods read a single CSV file with columns:
+
+```
+PIN,time,LogVL
+CHID46,13,4.0378
+CHID46,16,5.0338
+...
+```
+
+- **PIN** = patient identifier (e.g., subject ID)
+- **time** = days post infection
+- **LogVL** = log₁₀(viral load, copies/ml)
+
+Column names are matched case-insensitively; separator (tab/comma) auto-detected.
+
+**Example data:** `data/example_data.csv` contains 6 subjects from Vaidya et al. (2018)
+
+## Installation
+
+```bash
+git clone <repo-url>
+cd vaidya_viral_dynamics
+pip install -r requirements.txt
+```
+
+**Requirements:** Python ≥3.9, numpy, scipy, pandas, matplotlib, SALib, scikit-optimize
+
+## Quick Start
+
+### ABC Fitting
+```bash
+cd methods/abc
+python run_abc.py --data ../../data/example_data.csv --n-accept 2000
+```
+
+### Least Squares Fitting
+```bash
+cd methods/least_squares
+python run_ls.py --data ../../data/example_data.csv
+```
+
+### Profile Likelihood Analysis
+```bash
+cd methods/profile_likelihood
+python run_pl.py --data ../../data/example_data.csv --subjects CHID46 CHID77
+```
+
+### Morris Screening
+```bash
+cd methods/morris_screening
+python run_morris.py --data ../../data/example_data.csv
+```
+
+### Synthetic Data Generation
+```bash
+# Generate synthetic trajectories from fitted LS parameters
+python generate_synthetic_data.py --data data/example_data.csv
+
+# Then test inference methods on synthetic data
+cd methods/abc
+python run_abc.py --data ../../synthetic_data/synthetic_time_dependent_v1.csv
+```
+
+See individual README files in each method folder for full parameter documentation.
+
+## Project Structure
+
+```
+vaidya_viral_dynamics/
+├── core/                           # Shared utilities
+│   ├── viral_model.py             # ODE system & parameters
+│   ├── data_loader.py             # CSV parsing
+│   ├── fast_ode.py                # Optimized solver
+│   ├── model_selection.py         # AIC/BIC
+│   └── plot_results.py            # Visualization
+│
+├── methods/
+│   ├── abc/                       # Approximate Bayesian Computation
+│   ├── least_squares/             # Least squares optimization
+│   ├── profile_likelihood/        # Profile likelihood analysis
+│   └── morris_screening/          # Sensitivity analysis
+│
+├── data/
+│   └── example_data.csv           # Sample dataset (6 Vaidya subjects)
+│
+├── generate_synthetic_data.py     # Synthetic data generation from LS fits
+├── DATA_CLEANING.md               # Data cleaning documentation
+├── SYNTHETIC_DATA.md              # Synthetic data generation guide
+├── MULTICORE_GUIDE.md             # Parallelization guide
+│
+└── results/                       # Output directory
+```
+
+## Configuration
+
+**Common options (all methods):**
+- `--data <path>` : CSV file path
+- `--subjects <ID> [<ID> ...]` : Run subset
+- `--model time_dependent | constant_beta` : Model version
+- `--out-dir <path>` : Results directory
+
+**Method-specific settings:** See individual method READMEs for ABC tolerance, LS convergence, PL grid resolution, Morris trajectories, etc.
+
+## Color Scheme
+
+All plots use grey-lavender palette:
+- PLUM (#3D3268), LAV (#8278B4), LIGHT (#A89EC4), FILL (#D8D3EC), BG (#EDE9F6)
+
+## References
+
+**Primary Model:**
+- Vaidya NK, Ribeiro RM, Miller CJ, Perelson AS. (2018). "Viral dynamics during acute SIV infection." *J Virol*.
+
+**Inference Methods:**
+- ABC: Pritchard et al. (1999). "Inference of population structure using multilocus genotype data." *Genetics*, 155(2):945-959.
+- Profile Likelihood: Raue A, Kreutz C, Maiwald T, et al. (2009). "Structural and practical identifiability analysis of partially observed dynamical systems." *Bioinformatics*, 25(15):1923-1929.
+- Morris Screening: Morris MD. (1991). "Factorial sampling plans for preliminary computational experiments." *Technometrics*, 33(2):161-174.
+
+**Observation Model:**
+- Log-scale Gaussian observation error following standard practice in viral dynamics (e.g., Perelson et al. 1997)
+
+---
+
+**Status:** Final v1.0  
+**Updated:** 2026-07-20  
+**Example Data:** Vaidya et al. (2018), 6 subjects

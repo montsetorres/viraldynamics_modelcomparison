@@ -109,7 +109,7 @@ python generate_synthetic_data.py --data data/example_data.csv --sigma 0.25 --t-
 ### 2. Least Squares (LS)
 - Maximum likelihood under Gaussian observation error
 - Nonlinear optimization with multi-start initialization
-- Output: Point estimates, residual analysis, **AIC/BIC model comparison**, R²
+- Output: Point estimates, residual analysis, AIC/BIC model comparison, R²
 - Location: `methods/least_squares/`
 
 ### 3. Profile Likelihood (PL)

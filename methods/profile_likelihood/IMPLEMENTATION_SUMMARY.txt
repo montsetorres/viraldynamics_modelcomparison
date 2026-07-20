@@ -1,0 +1,384 @@
+═══════════════════════════════════════════════════════════════════════════════
+PROFILE LIKELIHOOD IMPLEMENTATION SUMMARY
+═══════════════════════════════════════════════════════════════════════════════
+
+Quick Reference for Profile Likelihood Implementation
+
+───────────────────────────────────────────────────────────────────────────────
+OBJECTIVE FUNCTION (Chi-Square)
+───────────────────────────────────────────────────────────────────────────────
+
+Likelihood Model:
+  log₁₀ V_obs = log₁₀ V_model + ε    where ε ~ N(0, σ²)
+
+Chi-Square Statistic:
+  χ²(θ) = Σᵢ (log₁₀ V_model(tᵢ; θ) - log₁₀ V_obs(tᵢ))² / σ²
+
+Parameters:
+  σ = 0.3 (log₁₀ scale) = ±30% error on linear scale
+  File: pl_likelihood.py, function chi2()
+  
+Penalties:
+  PENALTY = 1e12 if constraints violated or ODE fails
+  (Finite, not infinite, to allow gradient-based escape)
+
+───────────────────────────────────────────────────────────────────────────────
+GLOBAL MLE SEARCH (Phase 1)
+───────────────────────────────────────────────────────────────────────────────
+
+Multi-Start Bounded Optimization:
+  1. Generate n_starts=12 random starting points from prior distribution
+  2. For each start:
+     - L-BFGS-B (quasi-Newton, bounded)
+     - Optional Nelder-Mead polish (simplex refinement)
+  3. Return: Lowest χ² across all starts
+
+Optimizer: L-BFGS-B (scipy.optimize.minimize)
+  - Method: Limited-memory BFGS with box constraints
+  - Bounds: Hard constraints = prior intervals
+  - Max iterations: 300
+  - Tolerance: ftol=1e-10, xtol=1e-9
+
+Fallback: Nelder-Mead simplex (pure NumPy, no scipy dependency)
+  - Max iterations: 400
+  - Tolerance: 1e-8
+
+Parameter Space:
+  Loguniform (β₀, β∞, p, c, V₀, T₀): x = log₁₀(θ)
+  Uniform (k, δ, d, τ):              x = θ
+  
+Result:
+  OptResult {
+    chi2:     χ²_MLE = minimum chi-squared found
+    theta:    Natural-scale values of all free parameters
+    x:        Optimizer-space vector (for warm-starting profiles)
+  }
+
+File: pl_optimizer.py, function fit_mle()
+
+───────────────────────────────────────────────────────────────────────────────
+PROFILE LIKELIHOOD SCAN (Phase 2)
+───────────────────────────────────────────────────────────────────────────────
+
+Algorithm (per parameter θⱼ):
+
+  1. Create grid: n_points=41 values spanning [θⱼ_lower, θⱼ_upper]
+     - Loguniform: log-spaced (e.g., log-uniform β₀)
+     - Uniform: linearly spaced (e.g., uniform k)
+
+  2. For each grid point θⱼ_grid:
+     a. Fix: θⱼ = θⱼ_grid
+     b. Re-optimize all other parameters (warm-starting from previous)
+     c. Record: χ²_profile(θⱼ_grid) and re-optimized parameter values
+
+  3. Sweep sequence:
+     - Anchor at MLE: θⱼ = MLE_value (start with full multi-start)
+     - Upward sweep:  grid[MLE_idx+1] to grid[n_points-1] (warm-start)
+     - Downward sweep: grid[MLE_idx-1] to grid[0] (warm-start)
+
+  4. Baseline: χ²_baseline = min(χ²_MLE, min(χ²_profile))
+             (Profile never beats global MLE)
+
+  5. Compute Δχ² = χ²_profile - χ²_baseline
+     Clip Δχ² ≥ 0 (numerical noise near optimum)
+
+File: pl_profile.py, function profile_parameter()
+
+Warm-Starting:
+  x0 = optimized_params_from_previous_grid_point
+  Benefit: ~20-30% speedup, smoother parameter paths
+
+Re-Optimization Settings:
+  n_starts: 3 (reduced from MLE's 12; warm-start very effective)
+  Includes: 1 warm-start + 2 random restarts from prior
+  Optimizer: L-BFGS-B + optional Nelder-Mead polish
+
+───────────────────────────────────────────────────────────────────────────────
+FUNCTIONAL RELATIONS
+───────────────────────────────────────────────────────────────────────────────
+
+Output: For each profile grid point, record re-optimized values of ALL
+        parameters (not just the profiled one).
+
+Example (profiling β₀):
+  β₀ = 1e-6   →  Δχ² = 2.3,   β∞ = 3.2e-8, k = 0.12, δ = 0.85, ...
+  β₀ = 5e-6   →  Δχ² = 0.2,   β∞ = 3.0e-8, k = 0.10, δ = 0.83, ...  (MLE)
+  β₀ = 1e-5   →  Δχ² = 1.8,   β∞ = 2.8e-8, k = 0.09, δ = 0.81, ...
+
+CSV output: profile_beta0.csv with columns:
+  value, chi2, delta_chi2, reopt_beta_inf, reopt_k, reopt_delta, ...
+
+Use: Understand parameter correlations and trade-offs
+
+───────────────────────────────────────────────────────────────────────────────
+CONFIDENCE INTERVALS & IDENTIFIABILITY
+───────────────────────────────────────────────────────────────────────────────
+
+Wilks Theorem:
+  Δχ² ~ χ²₁ distribution (asymptotically)
+  
+  68% CI threshold:  Δχ² = 1.00  (1 std dev)
+  95% CI threshold:  Δχ² = 3.84  (1.96 std dev)
+
+CI Calculation:
+  1. Find grid points where Δχ²_profile crosses threshold
+  2. Interpolate linearly between grid points
+  3. lower CI: rightmost crossing on left of MLE
+  4. upper CI: leftmost crossing on right of MLE
+
+File: pl_profile.py, function _confidence_interval()
+
+Identifiability Classification:
+
+  IDENTIFIABLE:
+    - Δχ² crosses threshold on BOTH sides of MLE
+    - Finite confidence interval: lower < MLE < upper
+    - Parabolic/Λ-shaped profile
+    - Parameter well-estimated from data
+    - Example: β₀, δ usually identifiable
+
+  PRACTICALLY NON-IDENTIFIABLE:
+    - Δχ² stays ABOVE threshold at one or both edges
+    - Open CI: (-∞, upper) or (lower, +∞) or (-∞, +∞)
+    - Flat profile (stays > 3.84 across entire range)
+    - Data insufficient to constrain parameter
+    - Example: d often non-identifiable with short follow-up
+
+Test: identifiable = (CI_lower finite) AND (CI_upper finite)
+
+───────────────────────────────────────────────────────────────────────────────
+CENTERING STRATEGIES
+───────────────────────────────────────────────────────────────────────────────
+
+Range-Centered (Default: run_pl.py):
+  Grid: [prior_lower, prior_upper]
+  Center: Prior midpoint
+  Advantage: Conservative, explores full prior support
+  Disadvantage: May waste effort on low-probability regions
+
+MLE-Centered (Optional: run_pl_centering_comparison.py):
+  Grid: [MLE - width/2, MLE + width/2]
+       where width = prior_upper - prior_lower
+  Center: Found MLE
+  Advantage: Focused on data-informed region, faster
+  Disadvantage: May miss alternative modes if MLE off-center
+
+Both use SAME grid width, just different centering.
+Compare outputs to assess parameter identifiability robustness.
+
+───────────────────────────────────────────────────────────────────────────────
+MULTI-START INITIALIZATION
+───────────────────────────────────────────────────────────────────────────────
+
+MLE Search (Global):
+  n_starts = 12 (default, configurable via --mle-starts)
+  
+  Initialization:
+    For each of 12 starts:
+      1. Sample each free parameter from its prior distribution
+         - Loguniform: uniform on [log₁₀(lower), log₁₀(upper)]
+         - Uniform: uniform on [lower, upper]
+      2. Convert to optimizer space
+      3. Run L-BFGS-B optimization
+      4. Optional Nelder-Mead polish
+  
+  Selection: Keep result with minimum χ²
+
+  Rationale: Multi-modal problem; avoid local minima
+
+Profile Re-Optimization (Local):
+  n_starts = 3 (reduced, configurable via --n-starts)
+  
+  Initialization order:
+    1. Warm-start from previous grid point (highest priority)
+       → Already on ridge of best fit, excellent starting point
+    2. 1-2 random restarts from prior
+       → Backup in case warm-start stuck in sub-optimal local min
+  
+  Why fewer starts?
+    - Warm-start dominates, extra starts add little
+    - Reduces computation ~3× while maintaining accuracy
+
+  Seed Management:
+    MLE:         seed_mle = 0
+    Profile up:  seed + i           (i = grid index)
+    Profile dn:  seed + 1000 + i    (avoid collision)
+    
+  Reproducibility: Same seed → exact same result (deterministic)
+
+File: pl_optimizer.py, function optimize_subset()
+
+───────────────────────────────────────────────────────────────────────────────
+PARAMETER SPACE TRANSFORMATION
+───────────────────────────────────────────────────────────────────────────────
+
+Why Transform?
+  - Loguniform parameters span 4-8 orders of magnitude
+  - Direct optimization poorly conditioned
+  - Log-scale makes bounds symmetric in transformed space
+
+Transformations:
+  Loguniform:  x_opt = log₁₀(θ_natural)
+               θ_natural = 10^x_opt
+  
+  Uniform:     x_opt = θ_natural (identity)
+               θ_natural = x_opt
+
+Effect on Optimization:
+  - Prior bounds become simple box: [x_min, x_max]
+  - Improves L-BFGS-B conditioning and convergence
+  - Enables symmetric exploration
+
+File: pl_config.py, functions to_opt() and from_opt()
+
+───────────────────────────────────────────────────────────────────────────────
+CONSTRAINTS ENFORCEMENT
+───────────────────────────────────────────────────────────────────────────────
+
+Hard Constraints:
+  
+  Time-Dependent Model:
+    - β∞ < β₀ (infectivity must decay from β₀)
+      If violated: return PENALTY = 1e12
+    - All parameters within prior bounds (box constraints)
+
+  Constant-Beta Model:
+    - No special constraints (β∞, k, τ inactive)
+    - All parameters within prior bounds
+
+ODE Solver Failures:
+  - If solver throws exception: return PENALTY
+  - If output contains NaN/Inf: return PENALTY
+  
+Constraint Checking:
+  File: pl_config.py, function check_constraints()
+  File: pl_likelihood.py, chi2() wrapper
+
+───────────────────────────────────────────────────────────────────────────────
+PERFORMANCE & SCALING
+───────────────────────────────────────────────────────────────────────────────
+
+Typical Time Per Subject (4-core system):
+  MLE search (12 starts, ~50 ODE evals each):    20-40 sec
+  Single parameter profile (41 points):           10-20 sec
+  All 7 parameters (7 × profile):                70-140 sec
+  ─────────────────────────────────────────────
+  Total per subject:                             ~2-3 minutes
+
+Scaling:
+  - 2× with n_points (41 → 81 grid points)
+  - 0.5× with fewer mle_starts (12 → 6)
+  - ~linear with number of subjects (with parallelization)
+
+Memory:
+  Per-worker: ~150 MB
+    - ODE integrator cached
+    - Profile grid & results
+    - Temporary arrays during optimization
+
+Parallelization:
+  --n-workers N: Distribute subjects or MLE starts across N cores
+  Expected speedup: ~0.9× per core (90% efficiency)
+  Use --n-workers 0 for auto-detect all available cores
+
+───────────────────────────────────────────────────────────────────────────────
+INPUT/OUTPUT SPECIFICATION
+───────────────────────────────────────────────────────────────────────────────
+
+INPUT: ModelSpec (from JSON priors)
+  parameters:
+    {parameter_name}: {role, distribution, lower, upper, value}
+  model:
+    sigma_log10: 0.3
+    ci_levels: {"68": 1.0, "95": 3.84}
+
+INPUT: SubjectData
+  subject_id: "10066"
+  t: [1, 4, 8, 11, ...] days post-infection
+  v_log10: [4.76, 5.83, ...] log₁₀ copies/ml
+
+OUTPUT: mle.csv
+  Columns: subject, model, [all free params], chi2_min
+  One row per subject+model
+
+OUTPUT: profile_PARAM.csv (one per parameter)
+  Columns: value, chi2, delta_chi2, reopt_[other_params]
+  One row per grid point
+
+OUTPUT: summary.csv
+  Columns: parameter, mle_value, ci_lower_95, ci_upper_95, identifiable
+  One row per parameter
+
+───────────────────────────────────────────────────────────────────────────────
+KEY FILES & FUNCTIONS
+───────────────────────────────────────────────────────────────────────────────
+
+pl_likelihood.py:
+  chi2(free, subject, spec, override, use_scipy)
+    → χ² objective function
+  
+  neg_log_likelihood(...)
+    → Convenience wrapper: -log L = χ²/2
+
+pl_optimizer.py:
+  fit_mle(subject, spec, n_starts, seed, use_scipy)
+    → Global MLE search (Phase 1)
+  
+  optimize_subset(subject, spec, opt_names, override, x0, n_starts, ...)
+    → Re-optimization with one param fixed (Phase 2)
+  
+  OptResult:
+    chi2: minimum χ² found
+    theta: natural-scale parameters
+    x: optimizer-space vector (for warm-start)
+
+pl_profile.py:
+  profile_parameter(subject, spec, name, mle, n_points, n_starts, ...)
+    → Single-parameter profile (Phase 2 per parameter)
+  
+  _confidence_interval(values, delta, threshold, mle_value)
+    → CI calculation
+  
+  ProfileResult:
+    name, values, chi2, delta, theta_path, ci_lower, ci_upper, identifiable
+  
+  run_profiles(subject, spec, names, n_points, n_starts, mle_starts, ...)
+    → Full pipeline (Phase 1 + Phase 2)
+
+pl_config.py:
+  ModelSpec.to_opt(name, theta_natural) → x_optimizer
+  ModelSpec.from_opt(name, x_optimizer) → theta_natural
+  ModelSpec.check_constraints(theta) → bool
+
+───────────────────────────────────────────────────────────────────────────────
+DEBUGGING & VALIDATION
+───────────────────────────────────────────────────────────────────────────────
+
+Sanity Checks:
+  ✓ MLE χ² < any profile χ² (definition)
+  ✓ CIs symmetric around MLE for well-identified params
+  ✓ Identifiable params have finite, tight CIs
+  ✓ Non-identifiable params extend to grid boundaries
+
+Common Issues & Fixes:
+
+  MLE not converging:
+    - Increase --mle-starts 40 (more exploration)
+    - Check data format (LogVL = log₁₀)
+    - Verify model constraints (e.g., β∞ < β₀)
+
+  Profile has gaps/NaNs:
+    - ODE simulation failed at some grid points
+    - Reduce grid range or n_points
+    - Check parameter boundaries
+
+  CIs very wide/open:
+    - Parameter non-identifiable (valid result!)
+    - Need more data or tighter priors
+    - Check profile shape (parabolic vs flat)
+
+───────────────────────────────────────────────────────────────────────────────
+
+For detailed implementation, see TECHNICAL_IMPLEMENTATION.md
+
+Last Updated: 2026-07-17

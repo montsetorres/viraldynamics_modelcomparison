@@ -45,44 +45,67 @@ PRIORS: dict[str, tuple[str, float, float]] = {
     "delta":    ("uniform",    1e-2,  2),
     "p":        ("loguniform", 1e2,   1e6),
     "d":        ("uniform",    1e-3,  0.2),
+    # Nominally-fixed paper params (c, V0, T0). Not sampled unless a caller
+    # explicitly frees them (e.g. run_abc.py --free-all). Bounds match the
+    # least-squares / profile-likelihood priors so all methods agree.
+    "c":        ("loguniform", 1.0,   1e2),
+    "V0":       ("loguniform", 1e-5,  1e-1),
+    "T0":       ("loguniform", 1e3,   1e5),
 }
 
 
-def sample_prior(rng: np.random.Generator, max_tries: int = 10_000) -> dict[str, float]:
-    """One independent draw from the joint prior over the 6 free params.
+def sample_prior(
+    rng: np.random.Generator,
+    free_names: tuple[str, ...] = FREE_PARAM_NAMES,
+    priors: dict[str, tuple[str, float, float]] | None = None,
+    max_tries: int = 10_000,
+) -> dict[str, float]:
+    """One independent draw from the joint prior over ``free_names``.
+
+    ``free_names``/``priors`` default to the standard 6 free params, but a
+    caller may pass a different set (e.g. with c/V0/T0 added and/or d
+    removed) to change which parameters are estimated.
 
     FIX 3: replaced tail-recursion with an explicit loop so the
     beta_inf < beta0 constraint can never overflow the call stack.
     """
+    priors = priors if priors is not None else PRIORS
     for _ in range(max_tries):
         out: dict[str, float] = {}
-        for name in FREE_PARAM_NAMES:
-            kind, lo, hi = PRIORS[name]
+        for name in free_names:
+            kind, lo, hi = priors[name]
             if kind == "uniform":
                 out[name] = rng.uniform(lo, hi)
             elif kind == "loguniform":
                 out[name] = float(10.0 ** rng.uniform(np.log10(lo), np.log10(hi)))
             else:
                 raise ValueError(f"Unknown prior kind: {kind!r}")
-        if out["beta_inf"] < out["beta0"]:
-            return out
+        # beta_inf < beta0 only applies when both are being sampled.
+        if "beta_inf" in out and "beta0" in out and out["beta_inf"] >= out["beta0"]:
+            continue
+        return out
     raise RuntimeError(
         f"sample_prior: could not draw a valid sample satisfying "
         f"beta_inf < beta0 after {max_tries} attempts."
     )
 
 
-def prior_log_density(theta: dict[str, float]) -> float:
+def prior_log_density(
+    theta: dict[str, float],
+    free_names: tuple[str, ...] = FREE_PARAM_NAMES,
+    priors: dict[str, tuple[str, float, float]] | None = None,
+) -> float:
     """log p(theta) up to a constant."""
+    priors = priors if priors is not None else PRIORS
     lp = 0.0
-    for name in FREE_PARAM_NAMES:
-        kind, lo, hi = PRIORS[name]
+    for name in free_names:
+        kind, lo, hi = priors[name]
         v = theta[name]
         if not (lo <= v <= hi):
             return -np.inf
         if kind == "loguniform":
             lp += -np.log(v)
-    if theta["beta_inf"] >= theta["beta0"]:
+    if "beta_inf" in theta and "beta0" in theta and theta["beta_inf"] >= theta["beta0"]:
         return -np.inf
     return lp
 
@@ -137,12 +160,18 @@ class ABCResult:
 def _draw_and_score(args):
     """Worker: reproducible seed -> one prior draw + distance.
 
-    args = (worker_seed_int, subject, tau, use_scipy)
+    args = (worker_seed_int, subject, tau, use_scipy, free_names, priors, fixed_extra)
+
+    ``free_names``/``priors``/``fixed_extra`` are passed explicitly (not read
+    from module globals) because worker processes are spawned fresh on
+    Windows and re-import this module, so any runtime overrides made by the
+    parent process would otherwise be silently lost.
     """
-    worker_seed, subject, tau, use_scipy = args
+    worker_seed, subject, tau, use_scipy, free_names, priors, fixed_extra = args
     rng = np.random.default_rng(worker_seed)
-    theta = sample_prior(rng)
-    d = distance_log10_l2(theta, subject, tau=tau, use_scipy=use_scipy)
+    theta = sample_prior(rng, free_names=free_names, priors=priors)
+    theta_full = {**fixed_extra, **theta} if fixed_extra else theta
+    d = distance_log10_l2(theta_full, subject, tau=tau, use_scipy=use_scipy)
     return theta, d
 
 
@@ -157,6 +186,9 @@ def run_rejection_abc(
     verbose: bool = True,
     n_workers: int | None = None,
     chunk_size: int = 256,
+    free_names: tuple[str, ...] = FREE_PARAM_NAMES,
+    priors: dict[str, tuple[str, float, float]] | None = None,
+    fixed_extra: dict[str, float] | None = None,
 ) -> ABCResult:
     """Rejection ABC at a fixed tau, parallelized via a persistent process pool.
 
@@ -164,6 +196,13 @@ def run_rejection_abc(
         n_workers: number of parallel worker processes.  None -> cpu_count - 1.
             Set to 1 for serial execution (useful for debugging).
         chunk_size: base batch size when estimating how many draws to submit.
+        free_names: parameters to sample from the prior (default: the 6
+            standard free params). Pass a superset (e.g. + c/V0/T0) to widen
+            the estimated set, or a subset to narrow it.
+        priors: prior dict covering every name in ``free_names``. Defaults to
+            the module-level ``PRIORS``.
+        fixed_extra: extra parameters pinned at a fixed value (e.g.
+            ``{"d": 0.031}``), on top of the always-fixed c/V0/T0/I0.
 
     FIX 2: the ProcessPoolExecutor is created once and kept alive for the
     entire ABC run, eliminating per-batch process-spawn overhead.
@@ -174,6 +213,8 @@ def run_rejection_abc(
     """
     if n_workers is None:
         n_workers = max(1, (os.cpu_count() or 1) - 1)
+    priors = priors if priors is not None else PRIORS
+    fixed_extra = fixed_extra or {}
 
     # Master seed sequence — successive .spawn(n) calls produce non-overlapping
     # children automatically (FIX 1).
@@ -183,7 +224,8 @@ def run_rejection_abc(
         """Draw n child seeds from the master sequence and build worker arg tuples."""
         children = seed_seq.spawn(n)          # FIX 1: just spawn(n), not spawn(base+n)[base:]
         return [
-            (int(c.generate_state(1)[0]), subject, tau, use_scipy)
+            (int(c.generate_state(1)[0]), subject, tau, use_scipy,
+             free_names, priors, fixed_extra)
             for c in children
         ]
 
@@ -275,8 +317,11 @@ def run_rejection_abc_tau_grid(
     use_scipy: bool = True,
     verbose: bool = True,
     n_workers: int | None = None,
+    free_names: tuple[str, ...] = FREE_PARAM_NAMES,
+    priors: dict[str, tuple[str, float, float]] | None = None,
+    fixed_extra: dict[str, float] | None = None,
 ) -> TauGridResult:
-    """For each tau in `tau_grid`, run rejection ABC for the 6 free params,
+    """For each tau in `tau_grid`, run rejection ABC for ``free_names``,
     then return the posterior at the tau with the smallest minimum accepted
     distance.  Mirrors the Vaidya 2018 protocol.
 
@@ -300,6 +345,7 @@ def run_rejection_abc_tau_grid(
             max_attempts=max_attempts, seed=seed + int(tau * 1000),
             use_scipy=use_scipy, verbose=verbose,
             n_workers=n_workers,
+            free_names=free_names, priors=priors, fixed_extra=fixed_extra,
         )
         results[tau] = res
         min_dists[tau] = float(min(res.distances)) if res.distances else float("inf")

@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -82,6 +83,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+# core/ holds viral_model.py, data_loader.py, etc., which this module and its
+# sibling pipeline modules import bare (e.g. `from viral_model import ...`),
+# so it must be on sys.path before those imports run.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "core"))
 
 from data_loader import SubjectData
 from abc_pipeline import run_rejection_abc_tau_grid, PRIORS as TD_PRIORS
@@ -116,12 +122,14 @@ INK   = "#2A2833"
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-N_FREE_TD = 6   # time-dependent model free params
-N_FREE_CB = 4   # constant-beta model free params
+# Parameters that should be displayed on a log10 axis in marginal plots.
+# c/V0/T0 are included so the axis is correct if they are freed via --free-all.
+LOG_PARAMS_TD = {"beta0", "beta_inf", "p", "c", "V0", "T0"}
+LOG_PARAMS_CB = {"beta0", "p", "c", "V0", "T0"}
 
-# Parameters that should be displayed on a log10 axis in marginal plots
-LOG_PARAMS_TD = {"beta0", "beta_inf", "p"}
-LOG_PARAMS_CB = {"beta0", "p"}
+# Parameters that can be freed on top of the default free set (I0 stays
+# fixed no matter what).
+FREEABLE_EXTRA = ("c", "V0", "T0")
 
 
 # ---------------------------------------------------------------------------
@@ -380,10 +388,14 @@ def _map_distance(df: pd.DataFrame) -> float:
 # make_params helpers for time-dependent model
 # ---------------------------------------------------------------------------
 
-def _td_make_params_fn(tau: float) -> Callable[[dict[str, float]], ViralParams]:
-    """Return a make_params closure that fixes tau for the TD model."""
+def _td_make_params_fn(
+    tau: float, fixed_extra: dict[str, float] | None = None,
+) -> Callable[[dict[str, float]], ViralParams]:
+    """Return a make_params closure that fixes tau (and any extra fixed
+    params, e.g. d) for the TD model."""
+    fixed_extra = fixed_extra or {}
     def _fn(theta: dict[str, float]) -> ViralParams:
-        return ViralParams(tau=tau, **theta)
+        return ViralParams(tau=tau, **fixed_extra, **theta)
     return _fn
 
 
@@ -391,12 +403,23 @@ def _td_make_params_fn(tau: float) -> Callable[[dict[str, float]], ViralParams]:
 # Constant-beta summary helper
 # ---------------------------------------------------------------------------
 
-def _summarize_cb(result, ci: float = 0.95) -> pd.DataFrame:
+def _cb_make_params_fn(
+    fixed_extra: dict[str, float] | None = None,
+) -> Callable[[dict[str, float]], ViralParams]:
+    """Return a make_params closure that merges any extra fixed params
+    (e.g. d) for the CB model."""
+    fixed_extra = fixed_extra or {}
+    def _fn(theta: dict[str, float]) -> ViralParams:
+        return _cb_make_params({**fixed_extra, **theta})
+    return _fn
+
+
+def _summarize_cb(result, free_params: tuple[str, ...], ci: float = 0.95) -> pd.DataFrame:
     df = result.to_dataframe()
     lo_q = (1 - ci) / 2
     hi_q = 1 - lo_q
     rows = []
-    for name in CB_FREE_PARAMS:
+    for name in free_params:
         v = df[name].to_numpy()
         rows.append({
             "param":  name,
@@ -429,6 +452,15 @@ def parse_args() -> argparse.Namespace:
                    help="Skip time-dependent model.")
     p.add_argument("--skip-cb",       action="store_true",
                    help="Skip constant-beta model.")
+    p.add_argument("--free-all",      action="store_true",
+                   help="Also estimate c, V0, T0 (fixed at paper values by "
+                        "default) in both models. I0 is always fixed.")
+    p.add_argument("--fix", nargs=2, action="append", default=None,
+                   metavar=("NAME", "VALUE"),
+                   help="Fix an additional parameter at a value, e.g. "
+                        "--fix d 0.031. Repeatable. Applies to both models "
+                        "(ignored by a model if the name isn't one of its "
+                        "parameters).")
     return p.parse_args()
 
 
@@ -445,6 +477,32 @@ def main() -> None:
     td_dir.mkdir(parents=True, exist_ok=True)
     cb_dir.mkdir(parents=True, exist_ok=True)
 
+    # ---- resolve free/fixed parameter sets ---------------------------------
+    # Default: c, V0, T0, I0 fixed at paper values; I0 can never be freed.
+    # --free-all adds c/V0/T0 to the estimated set for BOTH models.
+    # --fix NAME VALUE pins an extra parameter (e.g. d) at a value, removing
+    # it from the estimated set, on top of whatever --free-all resolved to.
+    fixed_extra: dict[str, float] = {}
+    if args.fix:
+        for name, val in args.fix:
+            if name == "I0":
+                raise SystemExit("I0 is always fixed and cannot be freed or "
+                                 "re-fixed via --fix.")
+            fixed_extra[name] = float(val)
+
+    free_extra = FREEABLE_EXTRA if args.free_all else ()
+    td_free_names = tuple(n for n in (*TD_FREE_PARAMS, *free_extra)
+                          if n not in fixed_extra)
+    cb_free_names = tuple(n for n in (*CB_FREE_PARAMS, *free_extra)
+                          if n not in fixed_extra)
+    N_FREE_TD = len(td_free_names)
+    N_FREE_CB = len(cb_free_names)
+
+    print(f"Time-dependent free params ({N_FREE_TD}): {td_free_names}")
+    print(f"Constant-beta free params  ({N_FREE_CB}): {cb_free_names}")
+    if fixed_extra:
+        print(f"Extra fixed params: {fixed_extra}")
+
     # ---- persist run config ------------------------------------------------
     with open(args.out_dir / "run_config.json", "w") as fh:
         json.dump({
@@ -455,6 +513,10 @@ def main() -> None:
                              "step": args.tau_step},
             "seed":         args.seed,
             "fixed_params": CB_FIXED,
+            "free_all":     args.free_all,
+            "fixed_extra":  fixed_extra,
+            "td_free_names": td_free_names,
+            "cb_free_names": cb_free_names,
             "td_priors":    TD_PRIORS,
             "cb_priors":    CB_PRIORS,
         }, fh, indent=2, default=str)
@@ -491,6 +553,9 @@ def main() -> None:
                 max_attempts=args.max_attempts,
                 seed=args.seed,
                 n_workers=args.n_workers,
+                free_names=td_free_names,
+                priors=TD_PRIORS,
+                fixed_extra=fixed_extra,
             )
 
             res_td = grid.best_result
@@ -521,8 +586,8 @@ def main() -> None:
             # Unified fit plot — time-dependent model
             _unified_plot_fit(
                 s, df_td,
-                param_names=TD_FREE_PARAMS,
-                make_params_fn=_td_make_params_fn(grid.best_tau),
+                param_names=td_free_names,
+                make_params_fn=_td_make_params_fn(grid.best_tau, fixed_extra),
                 out_path=sub_td / "fit_rejection.png",
                 title=f"{s.subject_id} — ABC (time-dependent β, τ={grid.best_tau:g} d)",
             )
@@ -530,7 +595,7 @@ def main() -> None:
             # Unified marginals — time-dependent model
             _unified_plot_marginals(
                 df_td,
-                param_names=TD_FREE_PARAMS,
+                param_names=td_free_names,
                 log_params=LOG_PARAMS_TD,
                 priors=TD_PRIORS,
                 out_path=sub_td / "marginals_rejection.png",
@@ -557,12 +622,15 @@ def main() -> None:
                 seed=args.seed,
                 n_workers=args.n_workers,
                 verbose=True,
+                free_names=cb_free_names,
+                priors=CB_PRIORS,
+                fixed_extra=fixed_extra,
             )
 
             df_cb = result_cb.to_dataframe()
             df_cb.to_csv(sub_cb / "posterior_rejection.csv", index=False)
 
-            summary_cb = _summarize_cb(result_cb)
+            summary_cb = _summarize_cb(result_cb, cb_free_names)
             summary_cb.to_csv(sub_cb / "summary_rejection.csv", index=False)
             print(summary_cb.to_string(index=False))
 
@@ -579,8 +647,8 @@ def main() -> None:
             # Unified fit plot — constant-beta model
             _unified_plot_fit(
                 s, df_cb,
-                param_names=CB_FREE_PARAMS,
-                make_params_fn=_cb_make_params,
+                param_names=cb_free_names,
+                make_params_fn=_cb_make_params_fn(fixed_extra),
                 out_path=sub_cb / "fit_rejection.png",
                 title=f"{s.subject_id} — ABC (constant β)",
             )
@@ -588,7 +656,7 @@ def main() -> None:
             # Unified marginals — constant-beta model
             _unified_plot_marginals(
                 df_cb,
-                param_names=CB_FREE_PARAMS,
+                param_names=cb_free_names,
                 log_params=LOG_PARAMS_CB,
                 priors=CB_PRIORS,
                 out_path=sub_cb / "marginals_rejection.png",
@@ -643,4 +711,11 @@ def main() -> None:
         ]
         txt = "\n".join(lines)
         (args.out_dir / "model_comparison_summary.txt").write_text(txt)
-        
+        print(f"\nModel comparison summary saved: "
+              f"{args.out_dir / 'model_comparison_summary.txt'}")
+
+    print(f"\nDone. Results written to {args.out_dir}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,34 @@
+{
+  "_comment": "Priors for the TIME-DEPENDENT beta version of the Vaidya 2018 model, with c, V0, T0 fixed at the same paper values used in the constant-beta version (pl_priors_constant_beta.json), instead of left free as in pl_priors.json. beta(t) still uses the full time-dependent form (beta0, beta_inf, k, tau all free) -- only c/V0/T0/I0 are pinned. Free parameters: beta0, beta_inf, k, tau, delta, p, d (7 free).",
+
+  "model": {
+    "name": "vaidya2018_time_dependent_infectivity_cV0T0_fixed",
+    "beta_mode": "time_dependent",
+    "_beta_mode_options": "time_dependent | constant. 'constant' makes beta(t)=beta0 for all t, which deactivates beta_inf, k and tau. 'time_dependent' uses the full Vaidya beta(t) (used here).",
+    "sigma_log10": 0.3,
+    "_sigma_log10": "Fixed Gaussian observation noise (standard deviation) on log10 viral load. Sets the absolute scale of the chi-square and therefore the width of the confidence intervals.",
+    "ci_levels": { "68": 1.0, "95": 3.84 },
+    "_ci_levels": "Wilks likelihood-ratio thresholds on delta-chi2 with 1 degree of freedom. 95% -> 3.84, 68% -> 1.00."
+  },
+
+  "parameters": {
+    "beta0":    { "role": "free",  "distribution": "loguniform", "lower": 1e-8,  "upper": 1e-4 },
+    "beta_inf": { "role": "free",  "distribution": "loguniform", "lower": 1e-10, "upper": 1e-5 },
+    "k":        { "role": "free",  "distribution": "uniform",    "lower": 1e-3,  "upper": 0.5  },
+    "tau":      { "role": "free",  "distribution": "uniform",    "lower": 0.0,   "upper": 30.0 },
+    "delta":    { "role": "free",  "distribution": "uniform",    "lower": 1e-2,  "upper": 2.0  },
+    "p":        { "role": "free",  "distribution": "loguniform", "lower": 1e2,   "upper": 1e6  },
+    "d":        { "role": "free",  "distribution": "uniform",    "lower": 1e-3,  "upper": 0.2  },
+    "c":        { "role": "fixed", "value": 23.0,
+                  "_comment": "Fixed at Vaidya 2018 paper value, same as pl_priors_constant_beta.json." },
+    "V0":       { "role": "fixed", "value": 1e-3,
+                  "_comment": "Fixed at Vaidya 2018 paper value, same as pl_priors_constant_beta.json." },
+    "T0":       { "role": "fixed", "value": 1e4,
+                  "_comment": "Fixed at Vaidya 2018 paper value, same as pl_priors_constant_beta.json." },
+    "I0":       { "role": "fixed", "value": 0.0,
+                  "_comment": "Fixed in every version of the model." }
+  },
+
+  "constraints": ["beta_inf < beta0"],
+  "_constraints": "Hard constraint kept because beta_mode is still time_dependent here (beta_inf and beta0 are both free and distinct, unlike constant-beta mode where beta_inf is forced to equal beta0)."
+}

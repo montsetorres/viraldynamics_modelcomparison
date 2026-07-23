@@ -1,0 +1,33 @@
+{
+  "_comment": "Priors for the CONSTANT-BETA version of the Vaidya 2018 model with EVERY parameter free except I0 (the --free-all variant of pl_priors_constant_beta.json). beta(t) = beta0 for all t, so beta_inf, k, and tau stay inactive. Unlike the default constant-beta priors, c, V0, and T0 are also estimated here instead of pinned at their paper values.",
+
+  "model": {
+    "name": "vaidya2018_constant_beta_free_all",
+    "beta_mode": "constant",
+    "_beta_mode_options": "constant: beta(t)=beta0 for all t; deactivates beta_inf, k, tau.",
+    "sigma_log10": 0.3,
+    "_sigma_log10": "Fixed Gaussian observation noise (standard deviation) on log10 viral load.",
+    "ci_levels": { "68": 1.0, "95": 3.84 },
+    "_ci_levels": "Wilks likelihood-ratio thresholds on delta-chi2 with 1 degree of freedom."
+  },
+
+  "parameters": {
+    "beta0":    { "role": "free",  "distribution": "loguniform", "lower": 1e-8,  "upper": 1e-4  },
+    "beta_inf": { "role": "fixed", "value": 7.6e-8,
+                  "_comment": "Inactive in constant-beta mode; beta_inf is overwritten to beta0 by build_params." },
+    "k":        { "role": "fixed", "value": 0.0,
+                  "_comment": "Inactive in constant-beta mode." },
+    "tau":      { "role": "fixed", "value": 0.0,
+                  "_comment": "Inactive in constant-beta mode." },
+    "delta":    { "role": "free",  "distribution": "uniform",    "lower": 1e-2,  "upper": 2.0   },
+    "p":        { "role": "free",  "distribution": "loguniform", "lower": 1e2,   "upper": 1e6   },
+    "d":        { "role": "free",  "distribution": "uniform",    "lower": 1e-3,  "upper": 0.2   },
+    "c":        { "role": "free",  "distribution": "loguniform", "lower": 1.0,   "upper": 1e2   },
+    "V0":       { "role": "free",  "distribution": "loguniform", "lower": 1e-5,  "upper": 1e-1  },
+    "T0":       { "role": "free",  "distribution": "loguniform", "lower": 1e3,   "upper": 1e5   },
+    "I0":       { "role": "fixed", "value": 0.0 }
+  },
+
+  "constraints": [],
+  "_constraints": "No constraints needed: beta_inf < beta0 is irrelevant in constant-beta mode (beta_inf is forced to equal beta0 by the simulator)."
+}

@@ -14,8 +14,18 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-from viral_model import ViralParams, FREE_PARAM_NAMES, viral_load_log10
-from data_loader import SubjectData
+try:
+    # Works when core/ itself is on sys.path (bare-import convention used by
+    # run_abc.py, run_ls.py, run_pl.py, run_morris.py and their sibling
+    # pipeline modules, e.g. `from viral_model import ...`).
+    from viral_model import ViralParams, FREE_PARAM_NAMES, viral_load_log10
+    from data_loader import SubjectData
+except ImportError:
+    # Fallback when this module is imported as part of the `core` package
+    # (e.g. `from core.plot_results import ...`) without core/ itself on
+    # sys.path.
+    from .viral_model import ViralParams, FREE_PARAM_NAMES, viral_load_log10
+    from .data_loader import SubjectData
 
 
 # Parameters drawn on a log axis (because their priors span many orders of

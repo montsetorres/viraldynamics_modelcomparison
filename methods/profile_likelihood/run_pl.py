@@ -28,13 +28,17 @@ What it gives you that the older PL runner did not
                                  a (slow) PL run.
 
   3. BOTH MODEL VERSIONS IN ONE GO  (choose with ``--models``)
+     By default c, V0, T0, I0 are FIXED at the paper values in both models
+     (I0 is always fixed; use --free-all to also estimate c, V0, T0).
      Model 1 — time_dependent : full Vaidya beta(t); free params
-                                beta0, beta_inf, k, tau, delta, p, d, c, V0, T0.
+                                beta0, beta_inf, k, tau, delta, p, d.
      Model 2 — constant_beta  : beta(t) = beta0 for all t; free params
-                                beta0, delta, p, d (c, V0, T0 fixed at paper
-                                values; beta_inf/k/tau inactive).
+                                beta0, delta, p, d (beta_inf/k/tau inactive).
      Each version automatically uses the matching priors file
-     (pl_priors.json vs pl_priors_constant_beta.json) unless you override it.
+     (pl_priors_time_dependent_cV0T0_fixed_v1.json vs
+     pl_priors_constant_beta.json) unless you override it with
+     --priors-time-dep/--priors-constant or --free-all. Use --fix NAME VALUE
+     to additionally pin any parameter (e.g. --fix d 0.031).
 
 Pipeline reused unchanged:
     data (combined CSV) -> pl_config.ModelSpec -> pl_profile.run_profiles
@@ -74,10 +78,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# core/ holds viral_model.py, data_loader.py, etc., which this module and its
+# sibling pipeline modules import bare (e.g. `from viral_model import ...`),
+# so it must be on sys.path before those imports run.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "core"))
 
 from data_loader import SubjectData
 from pl_config import ModelSpec
@@ -86,8 +96,17 @@ from pl_plot import plot_run
 
 # ── paths ─────────────────────────────────────────────────────────────────────
 HERE             = Path(__file__).parent
-PRIORS_TIME_DEP  = HERE / "pl_priors.json"
+
+# Default: c, V0, T0 fixed at paper values (I0 always fixed). Only beta0,
+# beta_inf, k, tau, delta, p, d (time-dependent) / beta0, delta, p, d
+# (constant-beta) are estimated.
+PRIORS_TIME_DEP  = HERE / "pl_priors_time_dependent_cV0T0_fixed_v1.json"
 PRIORS_CONSTANT  = HERE / "pl_priors_constant_beta.json"
+
+# --free-all: every parameter free except I0.
+PRIORS_TIME_DEP_FREE_ALL = HERE / "pl_priors.json"
+PRIORS_CONSTANT_FREE_ALL = HERE / "pl_priors_constant_beta_free_all.json"
+
 RESULTS_ROOT     = HERE / "results" / "profile_likelihood_both_models"
 
 
@@ -100,16 +119,19 @@ def _rel(path: Path) -> str:
 
 # ── model definitions ─────────────────────────────────────────────────────────
 # Each version names the priors file that holds the correct free/fixed split.
+# "priors" / "priors_free_all" are resolved in main() based on --free-all.
 MODEL_CONFIGS = {
     "time_dependent": {
-        "label":     "Time-dependent beta (Vaidya 2018)",
-        "priors":    PRIORS_TIME_DEP,
-        "overrides": {"beta_mode": "time_dependent"},
+        "label":           "Time-dependent beta (Vaidya 2018)",
+        "priors":          PRIORS_TIME_DEP,
+        "priors_free_all": PRIORS_TIME_DEP_FREE_ALL,
+        "overrides":       {"beta_mode": "time_dependent"},
     },
     "constant_beta": {
-        "label":     "Constant beta",
-        "priors":    PRIORS_CONSTANT,
-        "overrides": {"beta_mode": "constant"},
+        "label":           "Constant beta",
+        "priors":          PRIORS_CONSTANT,
+        "priors_free_all": PRIORS_CONSTANT_FREE_ALL,
+        "overrides":       {"beta_mode": "constant"},
     },
 }
 
@@ -375,6 +397,13 @@ def parse_args() -> argparse.Namespace:
                    help="Override priors file for the time-dependent model")
     p.add_argument("--priors-constant", default=None,
                    help="Override priors file for the constant-beta model")
+    p.add_argument("--free-all", action="store_true",
+                   help="Also estimate c, V0, T0 (fixed at paper values by "
+                        "default) in both models. I0 is always fixed.")
+    p.add_argument("--fix", nargs=2, action="append", default=None,
+                   metavar=("NAME", "VALUE"),
+                   help="Fix an additional parameter at a value, e.g. "
+                        "--fix d 0.031. Repeatable.")
 
     # PL run settings.
     p.add_argument("--n-points",   type=int, default=30,
@@ -426,6 +455,16 @@ def main() -> None:
         "constant_beta":  args.priors_constant,
     }
 
+    # --fix NAME VALUE -> {name: value} applied on top of whichever priors
+    # file is loaded (works for any parameter, e.g. --fix d 0.031).
+    fix_extra: dict[str, float] = {}
+    if args.fix:
+        for name, val in args.fix:
+            if name == "I0":
+                raise SystemExit("I0 is always fixed and cannot be freed or "
+                                 "re-fixed via --fix.")
+            fix_extra[name] = float(val)
+
     out_root = Path(args.out_dir)
     run_settings = {
         "n_points":   args.n_points,
@@ -439,13 +478,20 @@ def main() -> None:
     model_runs: dict[str, dict] = {}
 
     for key in args.models:
-        cfg        = MODEL_CONFIGS[key]
-        label      = cfg["label"]
-        priors_pth = Path(priors_override[key]) if priors_override[key] else cfg["priors"]
+        cfg = MODEL_CONFIGS[key]
+        label = cfg["label"]
+        if priors_override[key]:
+            priors_pth = Path(priors_override[key])
+        elif args.free_all:
+            priors_pth = cfg["priors_free_all"]
+        else:
+            priors_pth = cfg["priors"]
 
         overrides = dict(cfg["overrides"])
         if args.sigma is not None:
             overrides["sigma_log10"] = args.sigma
+        if fix_extra:
+            overrides["fix"] = fix_extra
 
         spec = ModelSpec.from_json(str(priors_pth), overrides=overrides)
 

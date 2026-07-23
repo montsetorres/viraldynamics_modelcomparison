@@ -1,30 +1,23 @@
 """
-abc_pipeline_constant_v2.py
+abc_pipeline_constant.py
 ============================
 Rejection ABC for the constant-infectivity version of the Vaidya model:
 
     beta(t) = beta0  for all t
 
-This drops beta_inf, k, and tau entirely, same as abc_pipeline_constant.py.
+This drops beta_inf, k, and tau entirely.
 
-CHANGE FROM abc_pipeline_constant.py: d IS NOW FIXED, NOT SAMPLED.
-d = 0.031 /day, the target-cell (uninfected CD4+ T cell) per-capita net
-turnover rate. This value is adopted from Mohri et al. 2001 (J Exp Med
-194:1277-1288), who measured a fractional CD4+ T cell replacement rate of
-~0.031/day in untreated HIV-1-infected subjects via in vivo deuterated-glucose
-labeling. It is also essentially identical to the Vaidya et al. 2018 paper's
-own median fitted d (0.032/day, Table 1), so it is both literature-grounded
-and consistent with this project's source model.
+The 4 free parameters by default are: beta0, delta, p, d — matching the
+time-dependent model's convention (d free by default, literature value
+0.031/day available via ``fixed_extra={"d": 0.031}`` / run_abc.py's
+``--fix d 0.031``; see Mohri et al. 2001, J Exp Med 194:1277-1288, and
+Vaidya et al. 2018 Table 1 median d = 0.032/day).
 
-The 3 free parameters are now: beta0, delta, p (was 4: beta0, delta, p, d).
-
-c, V0, T0 are fixed at the paper values (c=23, V0=1e-3, T0=1e4), mirroring
-the paper's approach for the time-dependent model.
+c, V0, T0, I0 are fixed at the paper values (c=23, V0=1e-3, T0=1e4, I0=0) by
+default, mirroring the time-dependent model. Pass ``free_names`` with c/V0/T0
+added (run_abc.py's ``--free-all``) to estimate them jointly instead.
 
 No tau grid search is needed — tau is irrelevant when beta is constant.
-
-Mirrors the structure of abc_pipeline_constant.py so run_abc_constant_v3.py
-can follow the same pattern.
 """
 from __future__ import annotations
 
@@ -39,28 +32,38 @@ from data_loader import SubjectData
 
 
 # ---------------------------------------------------------------------------
-# Priors over the 3 free parameters (constant-beta model, d fixed)
+# Priors over the 4 free parameters (constant-beta model), plus optional
+# extra priors for the nominally-fixed c/V0/T0 (used only when a caller
+# frees them, e.g. run_abc.py --free-all). Bounds match the least-squares /
+# profile-likelihood priors so all methods agree.
 # ---------------------------------------------------------------------------
 
 PRIORS: dict[str, tuple[str, float, float]] = {
     "beta0": ("loguniform", 1e-8, 1e-4),
     "delta": ("uniform",    1e-2, 2.0),
     "p":     ("loguniform", 1e2,  1e6),
+    "d":     ("uniform",    1e-3, 0.2),
+    "c":     ("loguniform", 1.0,  1e2),
+    "V0":    ("loguniform", 1e-5, 1e-1),
+    "T0":    ("loguniform", 1e3,  1e5),
 }
 
-FREE_PARAM_NAMES = ("beta0", "delta", "p")
+FREE_PARAM_NAMES = ("beta0", "delta", "p", "d")
 
-# Fixed at paper values / literature value.
-# d = 0.031/day: Mohri et al. 2001 fractional CD4+ T cell replacement rate in
-# HIV-1 infection; matches Vaidya et al. 2018 Table 1 median d = 0.032/day.
-FIXED_PARAMS = {"c": 23.0, "V0": 1e-3, "T0": 1e4, "I0": 0.0, "d": 0.031}
+# Fixed at paper values (Vaidya et al. 2018) by default.
+FIXED_PARAMS = {"c": 23.0, "V0": 1e-3, "T0": 1e4, "I0": 0.0}
 
 
-def sample_prior(rng: np.random.Generator) -> dict[str, float]:
-    """One draw from the joint prior over the 3 free parameters."""
+def sample_prior(
+    rng: np.random.Generator,
+    free_names: tuple[str, ...] = FREE_PARAM_NAMES,
+    priors: dict[str, tuple[str, float, float]] | None = None,
+) -> dict[str, float]:
+    """One draw from the joint prior over ``free_names``."""
+    priors = priors if priors is not None else PRIORS
     out: dict[str, float] = {}
-    for name in FREE_PARAM_NAMES:
-        kind, lo, hi = PRIORS[name]
+    for name in free_names:
+        kind, lo, hi = priors[name]
         if kind == "uniform":
             out[name] = rng.uniform(lo, hi)
         elif kind == "loguniform":
@@ -72,30 +75,37 @@ def sample_prior(rng: np.random.Generator) -> dict[str, float]:
 # Distance
 # ---------------------------------------------------------------------------
 
-def _make_params(theta: dict[str, float]) -> ViralParams:
+def _make_params(theta: dict[str, float],
+                 fixed_values: dict[str, float] | None = None) -> ViralParams:
     """Build a constant-beta ViralParams: beta_inf = beta0, k = 0, tau = 0.
 
-    d is taken from FIXED_PARAMS, not from theta.
+    Any name not in ``theta`` (i.e. not free) is taken from ``fixed_values``
+    (default: FIXED_PARAMS), falling back to the ViralParams default.
     """
+    fixed_values = fixed_values if fixed_values is not None else FIXED_PARAMS
+    vals = ViralParams().as_dict()
+    vals.update(fixed_values)
+    vals.update(theta)
     return ViralParams(
-        beta0=theta["beta0"],
-        beta_inf=theta["beta0"],   # constant beta: beta_inf = beta0
+        beta0=vals["beta0"],
+        beta_inf=vals["beta0"],   # constant beta: beta_inf = beta0
         k=0.0,
         tau=0.0,
-        delta=theta["delta"],
-        p=theta["p"],
-        d=FIXED_PARAMS["d"],
-        c=FIXED_PARAMS["c"],
-        V0=FIXED_PARAMS["V0"],
-        T0=FIXED_PARAMS["T0"],
-        I0=FIXED_PARAMS["I0"],
+        delta=vals["delta"],
+        p=vals["p"],
+        d=vals["d"],
+        c=vals["c"],
+        V0=vals["V0"],
+        T0=vals["T0"],
+        I0=vals["I0"],
     )
 
 
 def distance_log10_l2(theta: dict[str, float], subject: SubjectData,
-                      use_scipy: bool = True) -> float:
+                      use_scipy: bool = True,
+                      fixed_values: dict[str, float] | None = None) -> float:
     """L2 distance between log10(VL) vectors for the constant-beta model."""
-    params = _make_params(theta)
+    params = _make_params(theta, fixed_values=fixed_values)
     try:
         v_pred = viral_load_log10(subject.t, params, use_scipy=use_scipy)
     except Exception:
@@ -110,10 +120,17 @@ def distance_log10_l2(theta: dict[str, float], subject: SubjectData,
 # ---------------------------------------------------------------------------
 
 def _draw_and_score(args):
-    worker_seed, subject, use_scipy = args
+    """args = (worker_seed, subject, use_scipy, free_names, priors, fixed_extra)
+
+    ``fixed_extra`` (e.g. {"d": 0.031}) is merged with FIXED_PARAMS to build
+    the simulator; passed explicitly (not read from module globals) so it
+    survives being pickled to a spawned worker process on Windows.
+    """
+    worker_seed, subject, use_scipy, free_names, priors, fixed_extra = args
     rng = np.random.default_rng(worker_seed)
-    theta = sample_prior(rng)
-    d = distance_log10_l2(theta, subject, use_scipy=use_scipy)
+    theta = sample_prior(rng, free_names=free_names, priors=priors)
+    fixed_values = {**FIXED_PARAMS, **fixed_extra} if fixed_extra else FIXED_PARAMS
+    d = distance_log10_l2(theta, subject, use_scipy=use_scipy, fixed_values=fixed_values)
     return theta, d
 
 
@@ -145,16 +162,27 @@ def run_rejection_abc(
     verbose: bool = True,
     n_workers: int | None = None,
     chunk_size: int = 256,
+    free_names: tuple[str, ...] = FREE_PARAM_NAMES,
+    priors: dict[str, tuple[str, float, float]] | None = None,
+    fixed_extra: dict[str, float] | None = None,
 ) -> ABCResult:
-    """Rejection ABC for the constant-beta model (d fixed)."""
+    """Rejection ABC for the constant-beta model.
+
+    ``free_names``/``priors``/``fixed_extra`` let a caller widen the
+    estimated set (e.g. + c/V0/T0) or pin extra parameters (e.g. d), on top
+    of the default 4 free params (beta0, delta, p, d) and c/V0/T0/I0 fixed.
+    """
     if n_workers is None:
         n_workers = max(1, (os.cpu_count() or 1) - 1)
+    priors = priors if priors is not None else PRIORS
+    fixed_extra = fixed_extra or {}
 
     seed_seq = np.random.SeedSequence(seed)
 
     def _make_args(n: int) -> list:
         children = seed_seq.spawn(n)
-        return [(int(c.generate_state(1)[0]), subject, use_scipy)
+        return [(int(c.generate_state(1)[0]), subject, use_scipy,
+                 free_names, priors, fixed_extra)
                 for c in children]
 
     def _run_batch(args, pool):

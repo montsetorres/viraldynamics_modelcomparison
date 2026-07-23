@@ -1,27 +1,8 @@
 """
-run_ls_both_models_v4.py
-========================
+run_ls.py
+=========
 Least Squares fitting for ALL subjects under BOTH model versions,
 reading from a single combined CSV file.
-
-This version (v4) changes one thing relative to v3:
-
-  d IS NOW FIXED (not estimated) IN THE CONSTANT-BETA MODEL.
-  d = 0.031 /day, the target-cell (uninfected CD4+ T cell) per-capita
-  net turnover rate. This value is adopted from Mohri et al. 2001
-  (J Exp Med 194:1277-1288), who measured a fractional CD4+ T cell
-  replacement rate of ~0.031/day in untreated HIV-1-infected subjects
-  via in vivo deuterated-glucose labeling. It is also essentially
-  identical to the Vaidya et al. 2018 paper's own median fitted d
-  (0.032/day, Table 1), so it is both literature-grounded and
-  consistent with this project's source model.
-  The time-dependent model is unaffected: d remains free there.
-
-  This drops the constant-beta model from 7 free params (v1-v3) to
-  6 free params: beta0, delta, p, c, V0, T0 free; d fixed at 0.031;
-  beta_inf / k / tau inactive.
-
-Everything else is unchanged from v3:
 
   1. CROSS-MODEL PERFORMANCE COMPARISON
      After fitting both models, AIC and BIC are compared per subject
@@ -46,16 +27,19 @@ Expected file format (tab- or comma-separated):
 
 Column names are matched case-insensitively. Separator is auto-detected.
 
-Two model versions are run — I0 is always fixed (at 0):
+Two model versions are run. By default c, V0, T0, I0 are FIXED at the paper
+values (I0 is always fixed; use --free-all to also estimate c, V0, T0):
 
-  Model 1 — time_dependent  : beta0, beta_inf, k, tau, delta, p, d, c, V0, T0 free (10 params)
-  Model 2 — constant_beta   : beta0, delta, p, d, c, V0, T0 free (7 params;
+  Model 1 — time_dependent  : beta0, beta_inf, k, tau, delta, p, d free (7 params)
+  Model 2 — constant_beta   : beta0, delta, p, d free (4 params;
                                beta_inf / k / tau inactive)
 
-By default, all parameters including d are FREE. Use --fix-d to fix d at 0.031 /day
-(literature value from Mohri et al. 2001, justified below).
+d is FREE by default in both models. Use --fix-d (shorthand for
+--fix d 0.031) to fix d at the literature value from Mohri et al. 2001
+(J Exp Med 194:1277-1288; matches Vaidya et al. 2018 Table 1 median
+d = 0.032/day). Use --fix NAME VALUE to pin any other parameter.
 
-Outputs (written to results/least_squares_both_models_dfixed/):
+Outputs (written to results/least_squares_both_models/):
 
   time_dependent/
     ls_fit_<PIN>.png            — one plot per subject
@@ -93,10 +77,16 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# core/ holds viral_model.py, data_loader.py, etc., which this module and its
+# sibling pipeline modules import bare (e.g. `from viral_model import ...`),
+# so it must be on sys.path before those imports run.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "core"))
 
 from data_loader import SubjectData
 from ls_config import LSModelSpec
@@ -112,9 +102,21 @@ BG     = "#EDE9F6"
 INK    = "#2A2833"
 
 # ── paths ────────────────────────────────────────────────────────────────────
-HERE         = Path(__file__).parent
-CONFIG_PATH  = HERE / "pl_priors.json"
-RESULTS_ROOT = HERE / "results" / "least_squares_both_models_dfixed"
+HERE = Path(__file__).parent
+# LS shares its priors/free-fixed config schema with profile likelihood
+# (ls_config.LSModelSpec mirrors pl_config.ModelSpec), so it reads the same
+# JSON files rather than duplicating them.
+PL_DIR = HERE.parent / "profile_likelihood"
+
+# Default: c, V0, T0 fixed at paper values (I0 always fixed).
+PRIORS_TIME_DEP = PL_DIR / "pl_priors_time_dependent_cV0T0_fixed_v1.json"
+PRIORS_CONSTANT = PL_DIR / "pl_priors_constant_beta.json"
+
+# --free-all: every parameter free except I0.
+PRIORS_TIME_DEP_FREE_ALL = PL_DIR / "pl_priors.json"
+PRIORS_CONSTANT_FREE_ALL = PL_DIR / "pl_priors_constant_beta_free_all.json"
+
+RESULTS_ROOT = HERE / "results" / "least_squares_both_models"
 
 # d fixed at the literature/paper-consistent value for the constant-beta model.
 # See Mohri et al. 2001 (J Exp Med 194:1277-1288): ~0.031/day fractional CD4+ T
@@ -132,16 +134,21 @@ def _rel(path: Path) -> str:
 
 
 # ── model definitions ────────────────────────────────────────────────────────
+# "priors" / "priors_free_all" are resolved in main() based on --free-all.
 MODEL_CONFIGS = [
     {
-        "key":       "time_dependent",
-        "label":     "Time-dependent β (Vaidya 2018)",
-        "overrides": {},
+        "key":             "time_dependent",
+        "label":           "Time-dependent β (Vaidya 2018)",
+        "priors":          PRIORS_TIME_DEP,
+        "priors_free_all": PRIORS_TIME_DEP_FREE_ALL,
+        "overrides":       {"beta_mode": "time_dependent"},
     },
     {
-        "key":       "constant_beta",
-        "label":     "Constant β (d fixed = 0.031/day)",
-        "overrides": {"beta_mode": "constant", "fix": {"d": D_FIXED}},
+        "key":             "constant_beta",
+        "label":           "Constant β",
+        "priors":          PRIORS_CONSTANT,
+        "priors_free_all": PRIORS_CONSTANT_FREE_ALL,
+        "overrides":       {"beta_mode": "constant"},
     },
 ]
 
@@ -675,10 +682,21 @@ def parse_args() -> argparse.Namespace:
         description="LS fitting — both model versions, combined data file")
     p.add_argument("--data",      required=True,
                    help="Path to combined CSV/TSV with columns PIN, time, LogVL")
-    p.add_argument("--config",    default=str(CONFIG_PATH))
+    p.add_argument("--priors-time-dep", default=None,
+                   help="Override priors file for the time-dependent model")
+    p.add_argument("--priors-constant", default=None,
+                   help="Override priors file for the constant-beta model")
+    p.add_argument("--free-all",  action="store_true",
+                   help="Also estimate c, V0, T0 (fixed at paper values by "
+                        "default) in both models. I0 is always fixed.")
+    p.add_argument("--fix", nargs=2, action="append", default=None,
+                   metavar=("NAME", "VALUE"),
+                   help="Fix an additional parameter at a value, e.g. "
+                        "--fix d 0.031. Repeatable.")
     p.add_argument("--fix-d",     action="store_true",
-                   help="Fix d=0.031 /day (literature value from Mohri et al. 2001) in both models. "
-                        "By default, d is FREE and estimated from data.")
+                   help="Shorthand for --fix d 0.031 (literature value from "
+                        "Mohri et al. 2001) in both models. By default, d is "
+                        "FREE and estimated from data.")
     p.add_argument("--pin-col",   default="PIN")
     p.add_argument("--time-col",  default="time")
     p.add_argument("--vl-col",    default="LogVL")
@@ -694,12 +712,39 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
-    # Configure models: by default d is FREE. If --fix-d, fix d=0.031 in both models.
-    model_configs = [dict(cfg) for cfg in MODEL_CONFIGS]
+    # --fix NAME VALUE (+ --fix-d shorthand) -> {name: value}, applied on top
+    # of whichever priors file is loaded, for both models.
+    fix_extra: dict[str, float] = {}
+    if args.fix:
+        for name, val in args.fix:
+            if name == "I0":
+                raise SystemExit("I0 is always fixed and cannot be freed or "
+                                 "re-fixed via --fix.")
+            fix_extra[name] = float(val)
     if args.fix_d:
-        for cfg in model_configs:
-            # Fix d in both time_dependent and constant_beta
-            cfg["overrides"] = {"fix": {"d": D_FIXED}}
+        fix_extra.setdefault("d", D_FIXED)
+
+    priors_override = {
+        "time_dependent": args.priors_time_dep,
+        "constant_beta":  args.priors_constant,
+    }
+
+    # Resolve the priors file + overrides for each model version.
+    model_configs = []
+    for cfg in MODEL_CONFIGS:
+        cfg = dict(cfg)
+        key = cfg["key"]
+        if priors_override[key]:
+            cfg["priors_path"] = Path(priors_override[key])
+        elif args.free_all:
+            cfg["priors_path"] = cfg["priors_free_all"]
+        else:
+            cfg["priors_path"] = cfg["priors"]
+        overrides = dict(cfg["overrides"])
+        if fix_extra:
+            overrides["fix"] = fix_extra
+        cfg["overrides"] = overrides
+        model_configs.append(cfg)
 
     subjects = load_combined_csv(
         args.data,
@@ -713,9 +758,10 @@ def main() -> None:
     # Shared axis limits for all grid plots (same time & VL scale everywhere).
     xlim, ylim = _global_axis_limits(subjects)
 
-    d_status = f"d fixed at {D_FIXED} /day (Mohri et al. 2001)" if args.fix_d else "d FREE (estimated)"
+    d_status = f"d fixed at {fix_extra['d']} /day" if "d" in fix_extra else "d FREE (estimated)"
+    free_all_status = "c/V0/T0 FREE (--free-all)" if args.free_all else "c/V0/T0 fixed at paper values"
     print(f"Method: {args.method}  |  starts: {args.n_starts}  "
-          f"|  seed: {args.seed}  |  {d_status}\n")
+          f"|  seed: {args.seed}  |  {d_status}  |  {free_all_status}\n")
 
     # Collect AIC/BIC/R2 for both models to enable cross-model comparison.
     model_metrics: dict[str, dict] = {}
@@ -728,9 +774,10 @@ def main() -> None:
         print(f"{'='*60}")
 
         spec = LSModelSpec.from_json(
-            args.config,
+            cfg["priors_path"],
             overrides=cfg["overrides"] or None,
         )
+        print(f"  Priors file : {cfg['priors_path']}")
         print(f"  Free params ({len(spec.free_names)}): {spec.free_names}")
         print(f"  Fixed params: {spec.fixed_values}\n")
 

@@ -3,16 +3,18 @@ run_morris.py
 =============
 Unified Morris Elementary Effects screening for BOTH model versions.
 
-Screened parameters:
+Screened parameters. By default c, V0, T0, I0 are FIXED at the paper values
+(I0 is always fixed; I0 is also never screened). Use --free-all to also
+screen c, V0, T0, or --fix NAME VALUE to pin any other parameter (e.g. tau,
+d) and drop it from the screen:
 
-  time_dependent: 10 parameters
-    - Free (ABC): beta0, beta_inf, k, delta, p, d
-    - Grid search: tau (1-30 days)
-    - Freed for screening: c, V0, T0
+  time_dependent: 7 parameters by default
+    - beta0, beta_inf, k, tau, delta, p, d
+    - + c, V0, T0 with --free-all (10 total)
 
-  constant_beta: 7 parameters
-    - Free (ABC): beta0, delta, p, d
-    - Freed for screening: c, V0, T0
+  constant_beta: 4 parameters by default
+    - beta0, delta, p, d
+    - + c, V0, T0 with --free-all (7 total)
     - Not used: beta_inf, k, tau
 
 Usage
@@ -22,6 +24,8 @@ Usage
   python run_morris.py --data ../../data/example_data.csv --model constant_beta
   python run_morris.py --data ../../data/example_data.csv --subject CHID46
   python run_morris.py --trajectories 25
+  python run_morris.py --free-all                                   # also screen c, V0, T0
+  python run_morris.py --fix d 0.031                                # pin d, drop from screen
 """
 from __future__ import annotations
 
@@ -37,10 +41,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-# Import core utilities
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-from core.viral_model import ViralParams, viral_load_log10
-from core.data_loader import SubjectData
+# core/ holds viral_model.py, data_loader.py, etc., which the sibling
+# pipeline modules (abc_pipeline.py etc.) import bare (e.g.
+# `from viral_model import ...`), so it must be on sys.path directly
+# (not just the repo root) before those imports run.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "core"))
+from viral_model import ViralParams, viral_load_log10
+from data_loader import SubjectData
 
 try:
     from SALib.sample.morris import sample as morris_sample
@@ -63,8 +70,53 @@ HERE = Path(__file__).parent
 # ---------------------------------------------------------------------------
 # Model-specific parameter specs
 # ---------------------------------------------------------------------------
+# c/V0/T0 are fixed at the paper values by default (matching ABC/LS/PL) and
+# are only added to the screen via --free-all. --fix NAME VALUE removes any
+# parameter from the screen and pins it at the given value instead.
+FREEABLE_EXTRA = ("c", "V0", "T0")
 
-def _get_time_dependent_specs() -> tuple[list[str], list[list[float]], Callable]:
+
+def _resolve_specs(
+    base_names: tuple[str, ...],
+    priors: dict[str, tuple[str, float, float]],
+    tau_bounds: tuple[float, float] | None,
+    free_extra: tuple[str, ...],
+    fixed_extra: dict[str, float],
+) -> tuple[list[str], list[list[float]], Callable]:
+    """Build (param_names, bounds, decoder) for the parameters that remain
+    free after applying ``free_extra`` (added) and ``fixed_extra`` (removed
+    and pinned). The decoder always returns a full dict merging the sampled
+    values with ``fixed_extra`` so callers never see missing keys."""
+    screened = [n for n in (*base_names, *free_extra) if n not in fixed_extra]
+
+    specs = []
+    for name in screened:
+        if name == "tau":
+            lo, hi = tau_bounds
+            specs.append((name, False, lo, hi))
+        else:
+            kind, lo, hi = priors[name]
+            if kind == "loguniform":
+                specs.append((name, True, np.log10(lo), np.log10(hi)))
+            else:
+                specs.append((name, False, lo, hi))
+
+    names = [s[0] for s in specs]
+    bounds = [[s[2], s[3]] for s in specs]
+
+    def decoder(x_row: np.ndarray) -> dict[str, float]:
+        out = dict(fixed_extra)
+        for (name, is_log, _, _), val in zip(specs, x_row):
+            out[name] = float(10.0 ** val) if is_log else float(val)
+        return out
+
+    return names, bounds, decoder
+
+
+def _get_time_dependent_specs(
+    free_extra: tuple[str, ...] = (),
+    fixed_extra: dict[str, float] | None = None,
+) -> tuple[list[str], list[list[float]], Callable]:
     """Return (param_names, bounds, decoder) for time-dependent model."""
     try:
         from abc_pipeline import PRIORS
@@ -72,38 +124,17 @@ def _get_time_dependent_specs() -> tuple[list[str], list[list[float]], Callable]
         sys.path.insert(0, str(HERE.parent.parent))
         from methods.abc.abc_pipeline import PRIORS
 
-    # Build specs from priors
-    specs = []
-    for name in ("beta0", "beta_inf", "k", "delta", "p", "d"):
-        kind, lo, hi = PRIORS[name]
-        if kind == "loguniform":
-            specs.append((name, True, np.log10(lo), np.log10(hi)))
-        else:
-            specs.append((name, False, lo, hi))
-
-    # Add tau (continuous)
-    specs.append(("tau", False, 0.0, 30.0))
-
-    # Add freed nominally-fixed parameters
-    specs += [
-        ("c",  True,  np.log10(5.0),    np.log10(50.0)),
-        ("V0", True,  np.log10(1e-5),   np.log10(1e-1)),
-        ("T0", True,  np.log10(1e3),    np.log10(1e5)),
-    ]
-
-    names = [s[0] for s in specs]
-    bounds = [[s[2], s[3]] for s in specs]
-
-    def decoder(x_row: np.ndarray) -> dict[str, float]:
-        return {
-            name: float(10.0 ** val) if is_log else float(val)
-            for (name, is_log, _, _), val in zip(specs, x_row)
-        }
-
-    return names, bounds, decoder
+    return _resolve_specs(
+        base_names=("beta0", "beta_inf", "k", "tau", "delta", "p", "d"),
+        priors=PRIORS, tau_bounds=(0.0, 30.0),
+        free_extra=free_extra, fixed_extra=fixed_extra or {},
+    )
 
 
-def _get_constant_beta_specs() -> tuple[list[str], list[list[float]], Callable]:
+def _get_constant_beta_specs(
+    free_extra: tuple[str, ...] = (),
+    fixed_extra: dict[str, float] | None = None,
+) -> tuple[list[str], list[list[float]], Callable]:
     """Return (param_names, bounds, decoder) for constant-beta model."""
     try:
         from abc_pipeline_constant import PRIORS
@@ -111,30 +142,11 @@ def _get_constant_beta_specs() -> tuple[list[str], list[list[float]], Callable]:
         sys.path.insert(0, str(HERE.parent.parent))
         from methods.abc.abc_pipeline_constant import PRIORS
 
-    specs = []
-    for name in ("beta0", "delta", "p", "d"):
-        kind, lo, hi = PRIORS[name]
-        if kind == "loguniform":
-            specs.append((name, True, np.log10(lo), np.log10(hi)))
-        else:
-            specs.append((name, False, lo, hi))
-
-    specs += [
-        ("c",  True,  np.log10(1.0),    np.log10(100.0)),
-        ("V0", True,  np.log10(1e-5),   np.log10(1e-1)),
-        ("T0", True,  np.log10(1e3),    np.log10(1e5)),
-    ]
-
-    names = [s[0] for s in specs]
-    bounds = [[s[2], s[3]] for s in specs]
-
-    def decoder(x_row: np.ndarray) -> dict[str, float]:
-        return {
-            name: float(10.0 ** val) if is_log else float(val)
-            for (name, is_log, _, _), val in zip(specs, x_row)
-        }
-
-    return names, bounds, decoder
+    return _resolve_specs(
+        base_names=("beta0", "delta", "p", "d"),
+        priors=PRIORS, tau_bounds=None,
+        free_extra=free_extra, fixed_extra=fixed_extra or {},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -146,11 +158,15 @@ def _model_output_time_dependent(
     t_obs: np.ndarray,
     decoder: Callable,
 ) -> float:
-    """Mean log10 viral load under time-dependent model."""
+    """Mean log10 viral load under time-dependent model.
+
+    ``decoder`` returns a dict covering whatever is screened/fixed for this
+    run; any parameter it omits (e.g. c/V0/T0/I0 when not freed or pinned)
+    falls back to the ViralParams paper-value default.
+    """
     params_dict = decoder(x_row)
-    tau = params_dict.pop("tau")
-    params = ViralParams(**params_dict, tau=tau)
-    v_sim = viral_load_log10(t_obs, params, tau=tau)
+    params = ViralParams(**params_dict)
+    v_sim = viral_load_log10(t_obs, params)
     return float(np.mean(v_sim))
 
 
@@ -159,35 +175,23 @@ def _model_output_constant_beta(
     t_obs: np.ndarray,
     decoder: Callable,
 ) -> float:
-    """Mean log10 viral load under constant-beta model."""
-    params_dict = decoder(x_row)
-    # For constant-beta, set unused parameters to defaults
+    """Mean log10 viral load under constant-beta model: beta(t) = beta0 for
+    all t, i.e. beta_inf = beta0, k = 0, tau = 0 (these three are always
+    inactive in this model, never screened/fixed)."""
+    vals = decoder(x_row)
+    defaults = ViralParams()
     params = ViralParams(
-        beta0=params_dict["beta0"],
-        beta_inf=1e-6,  # Unused
-        k=0.1,           # Unused
-        tau=15.0,        # Unused
-        delta=params_dict["delta"],
-        p=params_dict["p"],
-        d=params_dict["d"],
-        c=params_dict["c"],
-        V0=params_dict["V0"],
-        T0=params_dict["T0"],
-        I0=0,
-    )
-    # Set beta(t) = beta0 by making beta_inf = beta0 and k very large
-    params = ViralParams(
-        beta0=params_dict["beta0"],
-        beta_inf=params_dict["beta0"],  # Same as beta0
-        k=100.0,                         # Decay very slowly
+        beta0=vals["beta0"],
+        beta_inf=vals["beta0"],
+        k=0.0,
         tau=0.0,
-        delta=params_dict["delta"],
-        p=params_dict["p"],
-        d=params_dict["d"],
-        c=params_dict["c"],
-        V0=params_dict["V0"],
-        T0=params_dict["T0"],
-        I0=0,
+        delta=vals["delta"],
+        p=vals["p"],
+        d=vals["d"],
+        c=vals.get("c", defaults.c),
+        V0=vals.get("V0", defaults.V0),
+        T0=vals.get("T0", defaults.T0),
+        I0=defaults.I0,
     )
     v_sim = viral_load_log10(t_obs, params)
     return float(np.mean(v_sim))
@@ -204,6 +208,8 @@ def run_morris_screening(
     levels: int = 4,
     out_dir: Path = None,
     seed: int = 42,
+    free_extra: tuple[str, ...] = (),
+    fixed_extra: dict[str, float] | None = None,
 ) -> dict:
     """
     Run Morris elementary effects screening.
@@ -215,15 +221,17 @@ def run_morris_screening(
         levels : Grid resolution per trajectory
         out_dir : Output directory
         seed : Random seed
+        free_extra : extra nominally-fixed params to screen too, e.g. ("c","V0","T0")
+        fixed_extra : extra params to pin at a value and drop from the screen
 
     Returns:
         Dictionary with results (mu_star, sigma, etc.)
     """
     if model == "time_dependent":
-        param_names, bounds, decoder = _get_time_dependent_specs()
+        param_names, bounds, decoder = _get_time_dependent_specs(free_extra, fixed_extra)
         model_output = _model_output_time_dependent
     elif model == "constant_beta":
-        param_names, bounds, decoder = _get_constant_beta_specs()
+        param_names, bounds, decoder = _get_constant_beta_specs(free_extra, fixed_extra)
         model_output = _model_output_constant_beta
     else:
         raise ValueError(f"Unknown model: {model}")
@@ -260,12 +268,15 @@ def run_morris_screening(
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Elementary effects CSV
-        ee_df = pd.DataFrame({
-            "parameter": np.repeat(param_names, len(X)),
-            "trajectory": np.tile(np.arange(len(X)), len(param_names)),
-            "effect": Si["mu_star"],
-        })
+        # Raw sample CSV: every Morris sample point (decoded parameter
+        # values) and its model output, one row per sample.
+        # (Previously this mixed per-parameter mu_star with a per-trajectory
+        # index of different length, which raised a pandas length-mismatch
+        # error; SALib's morris_analyze doesn't expose raw per-trajectory
+        # elementary effects, only the aggregated mu_star/sigma below.)
+        ee_df = pd.DataFrame([decoder(row) for row in X])
+        ee_df.insert(0, "sample", np.arange(len(X)))
+        ee_df["output_mean_log10_VL"] = Y
         ee_df.to_csv(out_dir / f"elementary_effects_{model}.csv", index=False)
 
         # Summary CSV
@@ -377,7 +388,30 @@ def main():
         help="Random seed for reproducibility (default: 42)",
     )
 
+    parser.add_argument(
+        "--free-all",
+        action="store_true",
+        help="Also screen c, V0, T0 (fixed at paper values by default) in "
+             "both models. I0 is never screened.",
+    )
+
+    parser.add_argument(
+        "--fix", nargs=2, action="append", default=None,
+        metavar=("NAME", "VALUE"),
+        help="Pin an additional parameter at a value and drop it from the "
+             "screen, e.g. --fix d 0.031. Repeatable.",
+    )
+
     args = parser.parse_args()
+
+    fixed_extra: dict[str, float] = {}
+    if args.fix:
+        for name, val in args.fix:
+            if name == "I0":
+                raise SystemExit("I0 is never screened and cannot be freed "
+                                 "or re-fixed via --fix.")
+            fixed_extra[name] = float(val)
+    free_extra = FREEABLE_EXTRA if args.free_all else ()
 
     # Expand 'both' to both model names
     if args.models == ["both"]:
@@ -399,7 +433,6 @@ def main():
         t_obs = np.linspace(0, 100, 100)
     else:
         # Real data
-        from core.data_loader import SubjectData
         import pandas as pd
 
         if args.subject is None:
@@ -422,6 +455,9 @@ def main():
 
     # Run screening for each model
     print(f"\nRunning Morris screening...")
+    if fixed_extra:
+        print(f"  Extra fixed params: {fixed_extra}")
+    print(f"  c/V0/T0: {'FREE (--free-all)' if args.free_all else 'fixed at paper values'}")
     for model in models:
         print(f"\n  {model.replace('_', ' ').title()}...", end=" ", flush=True)
         run_morris_screening(
@@ -431,6 +467,8 @@ def main():
             levels=args.levels,
             out_dir=args.out_dir,
             seed=args.seed,
+            free_extra=free_extra,
+            fixed_extra=fixed_extra,
         )
         print("✓")
 
@@ -443,6 +481,8 @@ def main():
         "data": str(args.data) if args.data else "synthetic",
         "subject": args.subject,
         "tau": args.tau,
+        "free_all": args.free_all,
+        "fixed_extra": fixed_extra,
         "output_dir": str(args.out_dir),
     }
     with open(args.out_dir / "run_config.json", "w") as f:

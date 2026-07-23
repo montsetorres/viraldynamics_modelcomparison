@@ -2,6 +2,31 @@
 
 A comprehensive Python framework for fitting and analyzing the Vaidya *et al.* (2018) viral dynamics model to HIV-1 patient data using multiple inference methods.
 
+## What's New (2026-07-23)
+
+This version standardizes parameter handling and adds real multicore support across all four inference methods, plus a round of bug fixes found while auditing the codebase.
+
+**Parameter fixing, unified across ABC/LS/PL/Morris:**
+- c, V₀, T₀, I₀ are now fixed at paper values by default in every method (previously inconsistent between methods, and undocumented in several cases).
+- `--free-all` frees c, V₀, T₀ in any method; I₀ can never be freed.
+- `--fix NAME VALUE` (repeatable) pins any additional parameter, e.g. `--fix d 0.031` for the Mohri et al. (2001) literature value — see `D_PARAMETER_REFERENCE.md`.
+
+**Parallelism, new `--n-workers` flag on every method:**
+- Least Squares: parallel per-subject fitting.
+- Profile Likelihood: parallel (model, subject) MLE-fit + profile-scan jobs.
+- Morris Screening: parallel Morris sample-row evaluation.
+- ABC already supported this; behavior is now consistent across all four (`--n-workers N`, omit for CPU count − 1, `1` for serial/debugging).
+
+**Bug fixes:**
+- ABC: `run_abc.py` was missing its `if __name__ == "__main__"` guard — the script silently did nothing when run. Also fixed a broken default `--data` path.
+- Least Squares: `run_ls.py`'s default config path pointed at a nonexistent file, so the script could not run with default arguments.
+- Morris: time-dependent screening crashed on every call (`viral_load_log10()` was passed an invalid `tau=` kwarg); the elementary-effects CSV export also had a pandas length-mismatch bug.
+- `core/__init__.py` re-exported a function (`plot_posterior_grid`) that no longer exists.
+
+**Everything now accepts arbitrary data files** — `--data` was already designed to take any CSV path (not just files under `data/`); this is now verified and documented for all four methods.
+
+**Documentation:** every README (top-level + 4 method READMEs + `MULTICORE_GUIDE.md` + `D_PARAMETER_REFERENCE.md`) was rewritten to match the actual current CLI and behavior — several previously documented flags never existed in the code, and several documented defaults were wrong.
+
 ## Overview
 
 The Vaidya model describes HIV-1 viral kinetics with a system of three coupled ordinary differential equations capturing target cell dynamics, infected cell dynamics, and viral replication.

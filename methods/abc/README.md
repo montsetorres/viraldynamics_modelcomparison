@@ -44,21 +44,16 @@ CHID46,20,5.9031
 - p (log-uniform): Viral production, 10² to 10⁶ virions/cell/day
 - d (uniform): Target cell turnover, 10⁻³ to 0.2 /day
 
-**Optional: Fix d at 0.031 /day**
-- Edit `abc_pipeline.py` and `abc_pipeline_constant.py` to remove d from PRIORS
-- Use literature value: Mohri et al. (2001) ~ 0.031 /day
-- See README for justification and usage
-
 **Grid search:**
 - τ (transition time): 1 to 30 days (1-day steps)
 - ABC evaluates all τ values for each parameter sample
 - Best-fitting τ selected per subject
 
-**Fixed parameters:**
+**Fixed parameters by default:**
 - c = 23 /day (virion clearance)
 - V₀ = 10⁻³ vRNA/ml (initial VL)
 - T₀ = 10⁴ cells/ml (initial target cells)
-- I₀ = 0 cells/ml (initial infected cells)
+- I₀ = 0 cells/ml (initial infected cells) — **always fixed, cannot be freed**
 
 ### Constant-Beta Model
 
@@ -66,13 +61,24 @@ CHID46,20,5.9031
 - β₀ (log-uniform): Constant infectivity, 10⁻⁸ to 10⁻⁴
 - δ, p, d: Same as time-dependent model
 
-**Fixed:**
+**Fixed by default:**
 - c, V₀, T₀, I₀: Same as time-dependent
 - β∞, k, τ: Not applicable (constant β)
 
-**Optional: Fix d at 0.031 /day**
-- Reduces to 3 free parameters (β₀, δ, p)
-- See d parameter section above for justification
+### Freeing c/V0/T0, or fixing extra parameters
+
+```bash
+# Also estimate c, V0, T0 (in both models). I0 always stays fixed.
+python run_abc.py --data ../../data/example_data.csv --free-all
+
+# Pin d at the literature value (Mohri et al. 2001), on top of the default 4
+python run_abc.py --data ../../data/example_data.csv --fix d 0.031
+
+# Combine: free c/V0/T0, but still hold d fixed
+python run_abc.py --data ../../data/example_data.csv --free-all --fix d 0.031
+```
+
+`--fix` accepts any parameter name (`beta0`, `beta_inf`, `k`, `delta`, `p`, `d`, `c`, `V0`, `T0`) and is repeatable. `I0` cannot be targeted by `--fix` or `--free-all` — it is always fixed at 0.
 
 ## Settings & Parameters
 
@@ -81,77 +87,79 @@ CHID46,20,5.9031
 ```bash
 python run_abc.py [OPTIONS]
 
--d, --data <PATH>           Data CSV file
-                            Default: data/example_data.csv
+--data <PATH>              Data CSV file (any path, not just under data/)
+                            Default: ../../data/example_data.csv
 
--s, --subjects <ID> [<ID> ...]
-                            Run specific subjects
-                            Default: all subjects in file
-
--m, --models <model> [<model> ...]
-                            time_dependent, constant_beta, or both
-                            Default: both
-
--o, --out-dir <DIR>        Output directory
+--out-dir <DIR>             Output directory
                             Default: results/abc_both_models
+
+--skip-td                   Skip the time-dependent model
+--skip-cb                   Skip the constant-beta model
+```
+
+ABC runs every subject found in `--data` and both models by default; there
+is no `--subjects`/`--models` subsetting flag (unlike LS/PL) — filter your
+input CSV, or use `--skip-td`/`--skip-cb` to run one model at a time.
+
+### Parameter fixing
+
+```bash
+--free-all                  Also estimate c, V0, T0 (fixed by default). I0 always stays fixed.
+--fix <NAME> <VALUE>        Pin an extra parameter at a value, e.g. --fix d 0.031. Repeatable.
 ```
 
 ### ABC Algorithm Options
 
 ```bash
---n-accept <N>            Target number of accepted samples per subject
-                            Default: 2000
+--n-accept <N>              Target number of accepted samples per subject
+                            Default: 1000
 
---tolerance <EPS>         Distance tolerance (virions/ml on log10 scale)
-                            Default: 0.5 (± 0.5 log10)
+--max-attempts <N>          Maximum draws from prior before stopping
+                            Default: 200000
 
---max-attempts <N>        Maximum draws from prior before stopping
-                            Default: 500000
+--tau-min/--tau-max/--tau-step <N>
+                            Grid range/step for tau (time-dependent model)
+                            Default: 0 to 30, step 1
 
---n-workers <N>           Parallel workers for simulation
-                            Default: 4 (auto-detection if 0)
+--seed <N>                  Random seed. Default: 0
+
+--n-workers <N>              Parallel worker processes
+                            Default: CPU count - 1
 ```
 
-### Output Options
-
-```bash
---no-plots                Don't generate PNG visualizations (CSV only)
---n-draws <N>             Samples to use in predictive plots
-                            Default: 300
-```
+Note: ABC has no `--tolerance`/`--n-draws` flags. The acceptance tolerance
+(epsilon) is estimated automatically per subject from a pilot batch of
+draws (2nd percentile of pilot distances); predictive-plot draw count is
+fixed at 300 internally.
 
 ## Usage Examples
 
-### Basic run (both models, all subjects, defaults)
+### Basic run (both models, all subjects in the file, defaults)
 ```bash
 cd methods/abc
 python run_abc.py --data ../../data/example_data.csv
 ```
 
-### Single subject, relaxed tolerance
+### Your own data file, larger sample, more parallelization
 ```bash
 python run_abc.py \
-  --data ../../data/example_data.csv \
-  --subjects CHID46 \
-  --n-accept 1000 \
-  --tolerance 0.8
-```
-
-### Larger sample, more parallelization
-```bash
-python run_abc.py \
-  --data ../../data/example_data.csv \
+  --data /path/to/your_data.csv \
   --n-accept 5000 \
   --max-attempts 1000000 \
   --n-workers 8
 ```
 
-### Time-dependent model only, multiple subjects
+### Also estimate c, V0, T0
+```bash
+python run_abc.py --data ../../data/example_data.csv --free-all
+```
+
+### Pin d at the literature value, time-dependent model only
 ```bash
 python run_abc.py \
   --data ../../data/example_data.csv \
-  --subjects CHID46 CHID77 CHID79 \
-  --models time_dependent
+  --fix d 0.031 \
+  --skip-cb
 ```
 
 ## Expected Outputs
@@ -252,17 +260,13 @@ Each marginals_rejection.png shows a 3-column grid with parameter posteriors:
 
 ## Troubleshooting
 
-**Issue:** Very few or no accepted samples
-- **Cause:** Tolerance ε too tight (observations inconsistent with model)
-- **Solution:** Increase `--tolerance` (e.g., 0.5 → 1.0) or increase `--max-attempts`
+**Issue:** Very few or no accepted samples / runs seem stuck
+- **Cause:** Epsilon (auto-estimated from a pilot batch) is too tight for `--max-attempts`
+- **Solution:** Increase `--max-attempts`, or reduce `--n-accept`
 
 **Issue:** Runtime very slow
 - **Cause:** max-attempts too large or n-accept too large
 - **Solution:** Reduce both or increase `--n-workers` for parallelization
-
-**Issue:** Results seem biased compared to LS/PL
-- **Cause:** Tolerance too loose (accepting poor fits)
-- **Solution:** Decrease `--tolerance` to be more selective (0.5 is reasonable)
 
 **Issue:** tau_grid_scan.csv is empty
 - **Cause:** All τ values rejected (fundamental model mismatch)
@@ -270,10 +274,9 @@ Each marginals_rejection.png shows a 3-column grid with parameter posteriors:
 
 ## Tips for Best Results
 
-1. **Start with a small subject subset** (e.g., `--subjects CHID46 CHID77`) to debug settings
+1. **Start with a small input CSV** (a handful of subjects) to debug settings before running the full cohort
 2. **Run LS first** to estimate expected parameter ranges and check data quality
-3. **Choose tolerance** based on observation error: if you expect ±0.5 log10 noise, set `--tolerance 0.5`
-4. **Use `--n-workers` ≥ number of CPU cores** for speedup
+3. **Use `--n-workers` ≥ number of CPU cores** for speedup (`--n-workers 1` for serial/debugging)
 5. **For formal model comparison** (time-dependent vs constant-beta), use the **Least Squares method** which provides proper AIC/BIC values from maximum-likelihood fits. ABC provides posterior inference over individual parameters.
 
 ## ABC vs Least Squares: When to Use Each
@@ -310,4 +313,4 @@ Each marginals_rejection.png shows a 3-column grid with parameter posteriors:
 
 ---
 
-**Last Updated:** 2026-07-17
+**Last Updated:** 2026-07-23

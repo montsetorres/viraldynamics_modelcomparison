@@ -106,8 +106,9 @@ from model_selection import compute_aic_bic
 # Paths
 # ---------------------------------------------------------------------------
 HERE = Path(__file__).parent
-DEFAULT_DATA_CSV = HERE / "Vaidya_ExperimentalData_v1.csv"
-DEFAULT_OUT_DIR  = HERE / "results" / "vaidya_paper" / "abc_both_models_v5"
+# Real sample file shipped with the repo (any CSV can be passed via --data).
+DEFAULT_DATA_CSV = HERE.parent.parent / "data" / "example_data.csv"
+DEFAULT_OUT_DIR  = HERE / "results" / "abc_both_models"
 
 # ---------------------------------------------------------------------------
 # Grey-lavender palette (project standard)

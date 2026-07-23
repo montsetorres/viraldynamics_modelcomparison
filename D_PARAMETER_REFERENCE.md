@@ -42,78 +42,132 @@ Using **d = 0.031 /day** provides:
 
 ---
 
+## Current Defaults (All Four Methods)
+
+As of the current codebase, **c, V₀, T₀, I₀ are fixed at paper values by
+default** in ABC, Least Squares, Profile Likelihood, and Morris Screening
+alike, and **d is free by default** alongside β₀, δ, p (constant-beta) or
+β₀, β∞, k, τ, δ, p (time-dependent). I₀ can never be freed. This section
+describes how to additionally fix d on top of that default, using the same
+`--fix d 0.031` flag on every method (LS also accepts the `--fix-d`
+shorthand).
+
+### Time-Dependent Model
+**Free by default (7):** β₀, β∞, k, τ, δ, p, d
+**Fixed by default (4):** c, V₀, T₀, I₀
+
+### Constant-Beta Model
+**Free by default (4):** β₀, δ, p, d
+**Fixed by default (4):** c, V₀, T₀, I₀ (β∞, k, τ not applicable)
+
+Use `--free-all` on any method to also free c, V₀, T₀ (I₀ stays fixed
+regardless).
+
+---
+
 ## When d is FREE (Default)
 
-By default, **d is estimated from data** in all three methods:
+By default, **d is estimated from data** in all four methods:
 
 ### Least Squares
 ```bash
 python run_ls.py --data ../../data/example_data.csv
 ```
-- d is free parameter (uniform prior: 0.001 – 0.2 /day)
+- d is a free parameter (uniform prior: 0.001 – 0.2 /day)
 - Estimated separately for each subject
-- Time-dependent model: 10 free params (includes d, c, V₀, T₀)
-- Constant-beta model: 7 free params (includes d, c, V₀, T₀)
+- Time-dependent model: 7 free params by default (β₀, β∞, k, τ, δ, p, d)
+- Constant-beta model: 4 free params by default (β₀, δ, p, d)
 
 ### ABC
 - d is sampled from prior in both model versions
 - Posterior uncertainty quantified
-- 6 free params (time-dependent), 4 free params (constant-beta)
+- 7 free params (time-dependent), 4 free params (constant-beta), by default
 
 ### Profile Likelihood
 - d is profiled (1D confidence interval computed)
 - Identifiability assessed from profile shape
-- Can switch to fixed via JSON configuration
+- 7 free params (time-dependent), 4 free params (constant-beta), by default
+
+### Morris Screening
+- d is one of the screened parameters
+- Elementary effects (μ*, σ) computed for it like any other free parameter
 
 ---
 
 ## When d is FIXED at 0.031 /day
 
+All four methods now share the same mechanism: `--fix d 0.031` (LS also
+keeps `--fix-d` as a shorthand for this exact call).
+
 ### Least Squares
 ```bash
 python run_ls.py --data ../../data/example_data.csv --fix-d
+# equivalent to:
+python run_ls.py --data ../../data/example_data.csv --fix d 0.031
 ```
 - d held at 0.031 in both model versions
-- Reduces dimensionality: LS constant-beta → 6 free params
+- Time-dependent → 6 free params; constant-beta → 3 free params
 - Better convergence and identifiability
 - Output shows "d fixed at 0.031 /day (Mohri et al. 2001)"
 
 ### ABC
-Edit `abc_pipeline.py` and `abc_pipeline_constant.py`:
-```python
-# Remove d from PRIORS dict, or set to fixed value
+```bash
+python run_abc.py --data ../../data/example_data.csv --fix d 0.031
 ```
-- Reduces sampling space
-- Faster posterior inference
+- Removes d from the sampled parameters in both models (via `fixed_extra`,
+  not manual edits to `PRIORS`/`FIXED_PARAMS` in the pipeline files)
+- Reduces sampling space; faster posterior inference
+- Time-dependent → 6 free params; constant-beta → 3 free params
 
 ### Profile Likelihood
-Edit `pl_priors.json` (time-dependent) and `pl_priors_constant_beta.json`:
-```json
-"d": { "role": "fixed", "value": 0.031 }
+```bash
+python run_pl.py --data ../../data/example_data.csv --fix d 0.031
 ```
-- No profile scan for d
-- Improves other parameter identifiability
-- Constant-beta model → 4 free parameters
+- Passed through to `ModelSpec.from_json(..., overrides={"fix": {"d": 0.031}})`
+- No profile scan for d; improves other parameters' identifiability
+- Time-dependent → 6 free params (profiled); constant-beta → 3 free params (profiled)
+
+### Morris Screening
+```bash
+python run_morris.py --fix d 0.031
+```
+- Drops d from the screened parameter set and pins it at 0.031
+- Time-dependent → 6 screened params; constant-beta → 3 screened params
 
 ---
 
 ## Parameter Space Summary
 
-### Default (d FREE)
+### Default (d FREE, c/V0/T0 FIXED)
 
 | Method | Time-Dependent | Constant-Beta |
 |--------|---|---|
-| LS | 10 free (d, c, V₀, T₀ + β₀, β∞, k, τ, δ, p) | 7 free (d, c, V₀, T₀ + β₀, δ, p) |
-| ABC | 6 free (d + β₀, β∞, k, δ, p; τ grid-searched) | 4 free (d + β₀, δ, p) |
-| PL | 10 free (d, c, V₀, T₀ + others; profiled) | 7 free (d, c, V₀, T₀ + others; profiled) |
+| LS | 7 free (β₀, β∞, k, τ, δ, p, d) | 4 free (β₀, δ, p, d) |
+| ABC | 7 free (β₀, β∞, k, τ-grid, δ, p, d) | 4 free (β₀, δ, p, d) |
+| PL | 7 free (profiled) | 4 free (profiled) |
+| Morris | 7 screened | 4 screened |
 
-### With --fix-d / d FIXED = 0.031
+### With `--fix d 0.031` (c/V0/T0 still fixed)
 
 | Method | Time-Dependent | Constant-Beta |
 |--------|---|---|
-| LS | 9 free | 6 free |
-| ABC | 5 free | 3 free |
-| PL | 9 free (profiled) | 4 free (profiled) |
+| LS | 6 free | 3 free |
+| ABC | 6 free | 3 free |
+| PL | 6 free (profiled) | 3 free (profiled) |
+| Morris | 6 screened | 3 screened |
+
+### With `--free-all` (c/V0/T0 also freed, d still free)
+
+| Method | Time-Dependent | Constant-Beta |
+|--------|---|---|
+| LS | 10 free | 7 free |
+| ABC | 10 free | 7 free |
+| PL | 10 free (profiled) | 7 free (profiled) |
+| Morris | 10 screened | 7 screened |
+
+`--free-all` and `--fix d 0.031` can be combined on any method (frees
+c/V0/T0 while still pinning d), giving 9 free/screened (time-dependent) or
+6 free/screened (constant-beta).
 
 ---
 
@@ -125,7 +179,7 @@ Edit `pl_priors.json` (time-dependent) and `pl_priors_constant_beta.json`:
 - Maximum likelihood inference without assumptions
 - Comparing to other studies that estimate d
 
-### Use d FIXED (--fix-d or manual config) when:
+### Use d FIXED (`--fix d 0.031` / `--fix-d`) when:
 - Constraining parameter space for numerical stability
 - Focusing on infectivity parameters (β₀, β∞, k)
 - Running sensitivity analyses
@@ -175,4 +229,4 @@ Edit `pl_priors.json` (time-dependent) and `pl_priors_constant_beta.json`:
 
 ---
 
-**Last Updated:** 2026-07-20
+**Last Updated:** 2026-07-23

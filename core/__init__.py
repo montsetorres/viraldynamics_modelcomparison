@@ -6,14 +6,14 @@ Exports:
   - SubjectData  (data_loader)
   - fast_ode_solver  (fast_ode)
   - compute_aic_bic  (model_selection)
-  - summarize_posterior, plot_posterior_grid  (plot_results)
+  - summarize_posterior  (plot_results)
 """
 
 from .viral_model import ViralParams, FREE_PARAM_NAMES, viral_load_log10
 from .data_loader import SubjectData
-from .fast_ode import fast_ode_solver
+from .fast_ode import solve_viral_fast as fast_ode_solver
 from .model_selection import compute_aic_bic
-from .plot_results import summarize_posterior, plot_posterior_grid
+from .plot_results import summarize_posterior
 
 __all__ = [
     "ViralParams",
@@ -23,5 +23,4 @@ __all__ = [
     "fast_ode_solver",
     "compute_aic_bic",
     "summarize_posterior",
-    "plot_posterior_grid",
 ]

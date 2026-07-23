@@ -36,37 +36,45 @@ CHID46,16,5.0338
 
 ## Model Configuration
 
+By default, c, V₀, T₀, I₀ are **fixed** at the paper values in both models
+(I₀ is always fixed — with or without any flag).
+
 ### Time-Dependent Model
 
-**Free parameters (10):** (by default)
-- β₀, β∞, k, δ, p, d: Same priors as ABC
-- τ: 1–30 days (continuous, unlike ABC grid search)
-- c, V₀, T₀: Free (unlike ABC where fixed)
+**Free parameters (7):** (by default)
+- β₀, β∞, k, τ, δ, p, d
 
-**Fixed:**
-- I₀ = 0
+**Fixed by default:**
+- c = 23, V₀ = 10⁻³, T₀ = 10⁴, I₀ = 0
 
 ### Constant-Beta Model
 
-**Free parameters (7):** (by default)
-- β₀, δ, p, d: From priors
-- c, V₀, T₀: Free
+**Free parameters (4):** (by default)
+- β₀, δ, p, d
 - β∞, k, τ: Inactive (constant β)
 
-**Optional: Fix d at 0.031 /day**
+**Fixed by default:**
+- c, V₀, T₀, I₀: Same as time-dependent
 
-Use `--fix-d` flag to fix d = 0.031 /day in **both models**:
+### Freeing c/V0/T0, or fixing extra parameters
 
 ```bash
+# Also estimate c, V0, T0 (in both models). I0 always stays fixed.
+python run_ls.py --data ../../data/example_data.csv --free-all
+
+# Pin d at the literature value (Mohri et al. 2001), on top of the default 4
 python run_ls.py --data ../../data/example_data.csv --fix-d
+# --fix-d is shorthand for: --fix d 0.031
+
+# Pin any other parameter
+python run_ls.py --data ../../data/example_data.csv --fix beta0 4.2e-7
 ```
 
-**Justification for d = 0.031:**
+**Justification for d = 0.031 (`--fix-d`):**
 - Mohri et al. (2001) measured CD4+ T cell turnover rate: ~0.031 /day via in vivo deuterated-glucose labeling
 - Vaidya et al. (2018, Table 1) estimated median d = 0.032 /day from data
-- Fixes d for robustness; reduces constant-beta model to 6 free parameters
 
-**When to use `--fix-d`:**
+**When to fix d:**
 - Comparing with older analyses that fixed d
 - Constraining the parameter space for identifiability
 - Sensitivity analysis (test robustness to d assumptions)
@@ -78,83 +86,76 @@ python run_ls.py --data ../../data/example_data.csv --fix-d
 ```bash
 python run_ls.py [OPTIONS]
 
--d, --data <PATH>           Data CSV file
-                            Default: data/example_data.csv
+--data <PATH>               Data CSV file (required; any path, not just under data/)
 
--s, --subjects <ID> [<ID> ...]
-                            Run specific subjects
-                            Default: all subjects in file
+--priors-time-dep <PATH>    Override priors file for the time-dependent model
+--priors-constant <PATH>    Override priors file for the constant-beta model
 
--m, --models <model> [<model> ...]
-                            time_dependent, constant_beta, or both
-                            Default: both
-
--o, --out-dir <DIR>        Output directory
+--out-dir <DIR>              Output directory
                             Default: results/least_squares_both_models
+```
+
+LS always fits both models and every subject in `--data` — there is no
+`--subjects`/`--models` subsetting flag (unlike PL); filter your input CSV
+if you only want a subset.
+
+### Parameter fixing
+
+```bash
+--free-all                  Also estimate c, V0, T0 (fixed by default). I0 always stays fixed.
+--fix <NAME> <VALUE>        Pin an extra parameter at a value, e.g. --fix d 0.031. Repeatable.
+--fix-d                     Shorthand for --fix d 0.031.
 ```
 
 ### Optimization Options
 
 ```bash
---n-starts <N>            Number of random initializations per subject
+--method <METHOD>            scipy.optimize algorithm
+                            trf (Trust Region Reflective) - default
+                            any scipy.optimize.minimize method (e.g. nelder-mead, l-bfgs-b)
+
+--n-starts <N>              Number of random initializations per subject
                             Default: 10
 
---opt-method <METHOD>     Optimization algorithm
-                            lm (Levenberg-Marquardt) - default, fastest
-                            slsqp (SLSQP with bounds) - more robust
+--seed <N>                  Random seed. Default: 42
 
---max-iter <N>            Maximum iterations per optimization
-                            Default: 5000
+--n-workers <N>              Parallel worker processes, one subject fit per worker
+                            Default: CPU count - 1
 
---ftol <TOL>              Objective tolerance for convergence
-                            Default: 1e-9
+--verbose                   Print progress for every optimization start
 
---xtol <TOL>              Parameter tolerance for convergence
-                            Default: 1e-9
+--pin-col/--time-col/--vl-col <name>
+                            Override the PIN/time/LogVL column names
+                            (matched case-insensitively by default)
 ```
 
-### Output Options
-
-```bash
---n-grid <N>              Time points for fit visualization
-                            Default: 300
-
---no-plots                Don't generate PNG visualizations
-
---grid-subjects <N>       Max subjects per 3x3 grid figure
-                            Default: 9
-```
+Plots (per-subject fit + 3×3 grids) and CSVs are always written; there is
+no `--no-plots` flag for LS.
 
 ## Usage Examples
 
-### Basic run (both models, all subjects)
+### Basic run (both models, all subjects in the file)
 ```bash
 cd methods/least_squares
 python run_ls.py --data ../../data/example_data.csv
 ```
 
-### Single subject with more starts (more thorough search)
+### Your own data file, more starts, parallel across subjects
 ```bash
 python run_ls.py \
-  --data ../../data/example_data.csv \
-  --subjects 10066 \
-  --n-starts 20
+  --data /path/to/your_data.csv \
+  --n-starts 20 \
+  --n-workers 8
 ```
 
-### Use SLSQP instead of L-M (for difficult cases)
+### Also estimate c, V0, T0
 ```bash
-python run_ls.py \
-  --data ../../data/example_data.csv \
-  --opt-method slsqp \
-  --max-iter 10000
+python run_ls.py --data ../../data/example_data.csv --free-all
 ```
 
-### Time-dependent only, no plots (CSV output only, fastest)
+### Fix d at the literature value
 ```bash
-python run_ls.py \
-  --data ../../data/example_data.csv \
-  --models time_dependent \
-  --no-plots
+python run_ls.py --data ../../data/example_data.csv --fix-d
 ```
 
 ## Expected Outputs
@@ -289,7 +290,7 @@ Difference plots showing ΔAIC and ΔBIC (constant-β minus time-dependent):
 - Fast enough to compare many subjects
 
 **How to compare:**
-1. Run: `python run_ls.py --data data/example_data.csv --models both`
+1. Run: `python run_ls.py --data data/example_data.csv` (both models run by default)
 2. Check outputs: `model_comparison.csv` shows AIC/BIC for each subject and model
 3. Lower AIC/BIC indicates preferred model
 4. ΔAIC = AIC(constant) − AIC(time_dependent): positive favors time-dependent
@@ -318,7 +319,7 @@ In this example:
 
 **Issue:** Optimization fails to converge
 - **Cause:** Difficult objective landscape or bounds
-- **Solution:** Increase `--max-iter`, use `--opt-method slsqp`, or reduce parameter ranges
+- **Solution:** Increase `--n-starts`, try `--method` with a different scipy.optimize.minimize algorithm (e.g. `nelder-mead`), or reduce parameter ranges in the priors JSON
 
 **Issue:** Different results from ABC/PL
 - **Cause:** LS finds local minimum; ABC/PL more global
@@ -339,23 +340,27 @@ In this example:
 
 ## Parameter Ranges (Priors)
 
-These are used to initialize optimization:
+These come from `methods/profile_likelihood/pl_priors_time_dependent_cV0T0_fixed_v1.json`
+(time-dependent, default) and `pl_priors_constant_beta.json` (constant-beta,
+default) — LS shares its priors/free-fixed config format with profile
+likelihood, so both methods read the same JSON files. The `--free-all`
+variants (`pl_priors.json`, `pl_priors_constant_beta_free_all.json`) add
+bounds for c, V₀, T₀. Override with `--priors-time-dep`/`--priors-constant`
+to use a custom JSON.
 
-### Time-Dependent Model
+### Time-Dependent Model (default: c, V0, T0 fixed)
 - β₀: loguniform(10⁻⁸, 10⁻⁴)
 - β∞: loguniform(10⁻¹⁰, 10⁻⁵)
 - k: uniform(10⁻³, 0.5)
-- τ: continuous(1, 30)
+- τ: uniform(0, 30)
 - δ: uniform(10⁻², 2)
 - p: loguniform(10², 10⁶)
 - d: uniform(10⁻³, 0.2)
-- c: uniform(5, 50)
-- V₀: loguniform(10⁻⁵, 10⁻¹)
-- T₀: loguniform(10³, 10⁵)
+- c, V₀, T₀: fixed at 23, 10⁻³, 10⁴ (loguniform(1, 10²) / loguniform(10⁻⁵, 10⁻¹) / loguniform(10³, 10⁵) if freed with `--free-all`)
 
-### Constant-Beta Model
-- β₀, δ, p, c, V₀, T₀: Same ranges as above
-- d: Fixed at 0.031 (not optimized)
+### Constant-Beta Model (default: c, V0, T0 fixed)
+- β₀, δ, p, d: same ranges as above
+- c, V₀, T₀: fixed by default, same free ranges as above if `--free-all`
 - β∞, k, τ: Not used
 
 ## Objective Function Details
@@ -374,11 +379,12 @@ Lower AIC/BIC indicates better fit relative to complexity.
 
 ## Performance Expectations
 
-**Typical runtimes (single subject):**
-- Time-dependent: 30–60 seconds (10 params, ~20 time points)
-- Constant-beta: 10–30 seconds (6 params)
+**Typical runtimes (single subject, default fixed c/V0/T0):**
+- Time-dependent: 7 free params, ~20 time points
+- Constant-beta: 4 free params — faster than time-dependent
+- `--free-all` adds 3 more free params (c, V0, T0) to each model, increasing runtime
 - With `--n-starts 20`: multiply by 2–3x
-- Parallel processing (multiple subjects): ~linear speedup with CPU cores
+- `--n-workers N` fits N subjects in parallel (one process per subject) — ~linear speedup with CPU cores up to the number of subjects
 
 ## References
 
@@ -388,4 +394,4 @@ Lower AIC/BIC indicates better fit relative to complexity.
 
 ---
 
-**Last Updated:** 2026-07-17
+**Last Updated:** 2026-07-23

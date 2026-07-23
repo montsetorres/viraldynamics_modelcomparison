@@ -10,20 +10,39 @@ The Vaidya model describes HIV-1 viral kinetics with a system of three coupled o
 
 **Time-Dependent Model (Vaidya et al. 2018):**
 - β(t) decays exponentially over time
-- Free parameters: β₀, β∞, k, δ, p, d (+ grid search over τ)
+- Free parameters (default): β₀, β∞, k, δ, p, d (τ grid-searched by ABC; profiled/optimized as a 7th free parameter by LS and PL)
 - Captures declining infectivity over disease course
 
 **Constant-Beta Model:**
 - β(t) = β₀ (constant)
-- Free parameters: β₀, δ, p, d
+- Free parameters (default): β₀, δ, p, d
 - Simpler comparison model
 
-**Fixed parameters (paper values):** c=23 /day, V₀=10⁻³ vRNA/ml, T₀=10⁴ cells/ml, I₀=0
+**Fixed parameters by default (paper values):** c=23 /day, V₀=10⁻³ vRNA/ml, T₀=10⁴ cells/ml, I₀=0
+
+Every method (ABC, LS, PL, Morris) and both models share the same convention:
+- **I₀ is always fixed** at 0 — it is never a free parameter, with or without any flag.
+- **c, V₀, T₀ are fixed by default.** Pass `--free-all` to also estimate them (I₀ still stays fixed).
+- **Any other parameter can be pinned too** with `--fix NAME VALUE` (repeatable), e.g. `--fix d 0.031` to hold d at the literature value from Mohri et al. 2001. See `D_PARAMETER_REFERENCE.md` for the justification.
+
+```bash
+# Default: c, V0, T0, I0 fixed; beta0, beta_inf, k, delta, p, d free
+python run_pl.py --data mydata.csv
+
+# Also estimate c, V0, T0
+python run_pl.py --data mydata.csv --free-all
+
+# Also hold d fixed at the literature value (on top of the default fixed set)
+python run_pl.py --data mydata.csv --fix d 0.031
+
+# Combine both
+python run_pl.py --data mydata.csv --free-all --fix d 0.031
+```
 
 **Target cell turnover (d):**
 - **Default:** FREE, estimated from data (uniform prior: 0.001–0.2 /day)
-- **Optional:** Fixed at 0.031 /day (literature value from Mohri et al. 2001)
-- See `D_PARAMETER_REFERENCE.md` for justification and how to fix it
+- **Optional:** Fixed at 0.031 /day via `--fix d 0.031` (literature value from Mohri et al. 2001)
+- See `D_PARAMETER_REFERENCE.md` for justification
 
 ### Mathematical Formulation
 
@@ -147,6 +166,8 @@ Column names are matched case-insensitively; separator (tab/comma) auto-detected
 
 **Example data:** `data/example_data.csv` contains 6 subjects from Vaidya et al. (2018)
 
+**Any CSV file works** — `--data` takes any path, not just files under `data/`. Point it at your own dataset (e.g. `--data /path/to/your_cohort.csv`) as long as it has PIN/time/LogVL-style columns (case-insensitive).
+
 ## Installation
 
 ```bash
@@ -159,28 +180,34 @@ pip install -r requirements.txt
 
 ## Quick Start
 
+Every command below also accepts `--free-all` (also estimate c, V0, T0), `--fix NAME VALUE` (pin any extra parameter, repeatable), and `--n-workers N` (parallel worker processes; defaults to CPU count − 1, use `--n-workers 1` for serial/debugging). `--data` accepts any CSV path, not just files under `data/`.
+
 ### ABC Fitting
 ```bash
 cd methods/abc
 python run_abc.py --data ../../data/example_data.csv --n-accept 2000
+python run_abc.py --data /path/to/your_data.csv --free-all --n-workers 8
 ```
 
 ### Least Squares Fitting
 ```bash
 cd methods/least_squares
 python run_ls.py --data ../../data/example_data.csv
+python run_ls.py --data /path/to/your_data.csv --fix d 0.031 --n-workers 8
 ```
 
 ### Profile Likelihood Analysis
 ```bash
 cd methods/profile_likelihood
 python run_pl.py --data ../../data/example_data.csv --subjects CHID46 CHID77
+python run_pl.py --data /path/to/your_data.csv --n-workers 8
 ```
 
 ### Morris Screening
 ```bash
 cd methods/morris_screening
 python run_morris.py --data ../../data/example_data.csv
+python run_morris.py --data /path/to/your_data.csv --free-all --n-workers 8
 ```
 
 ### Synthetic Data Generation
@@ -227,10 +254,13 @@ vaidya_viral_dynamics/
 ## Configuration
 
 **Common options (all methods):**
-- `--data <path>` : CSV file path
-- `--subjects <ID> [<ID> ...]` : Run subset
-- `--model time_dependent | constant_beta` : Model version
+- `--data <path>` : CSV file path — any file, not just under `data/`
+- `--subjects <ID> [<ID> ...]` : Run subset (ABC/LS/PL; Morris uses `--subject <ID>`)
+- `--models time_dependent constant_beta` : Model version(s) to run (default: both)
 - `--out-dir <path>` : Results directory
+- `--free-all` : Also estimate c, V0, T0 (fixed at paper values by default). I0 is always fixed.
+- `--fix NAME VALUE` : Pin an additional parameter at a value, e.g. `--fix d 0.031`. Repeatable.
+- `--n-workers <N>` : Parallel worker processes. Default = CPU count − 1. Use `1` for serial/debugging.
 
 **Method-specific settings:** See individual method READMEs for ABC tolerance, LS convergence, PL grid resolution, Morris trajectories, etc.
 
@@ -256,5 +286,5 @@ All plots use grey-lavender palette:
 ---
 
 **Status:** Final v1.0  
-**Updated:** 2026-07-20  
+**Updated:** 2026-07-23  
 **Example Data:** Vaidya et al. (2018), 6 subjects from acute HIV-1 infection cohort

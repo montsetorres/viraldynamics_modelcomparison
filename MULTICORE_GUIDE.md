@@ -1,15 +1,20 @@
 # Multicore Support Guide
 
-All methods support parallel processing across multiple CPU cores.
+All four methods (ABC, Least Squares, Profile Likelihood, Morris Screening)
+support parallel processing across multiple CPU cores via a `--n-workers`
+flag, using `concurrent.futures.ProcessPoolExecutor` under the hood.
 
 ## Quick Reference
 
-| Method | Multicore Flag | Default | Example |
-|--------|----------------|---------|---------|
-| **ABC** | `--n-workers N` | 4 | `python run_abc.py --n-workers 8` |
-| **Least Squares** | `--n-workers N` | all cores | `python run_ls.py --n-workers 8` |
-| **Profile Likelihood** | `--n-workers N` | 4 | `python run_pl.py --n-workers 8` |
-| **Morris Screening** | (built-in via SALib) | all cores | Uses vectorization automatically |
+| Method | Multicore Flag | Default | Parallelizes over | Example |
+|--------|----------------|---------|--------------------|---------|
+| **ABC** | `--n-workers N` | CPU count − 1 | prior draws (per subject, per tau) | `python run_abc.py --n-workers 8` |
+| **Least Squares** | `--n-workers N` | CPU count − 1 | subjects | `python run_ls.py --n-workers 8` |
+| **Profile Likelihood** | `--n-workers N` | CPU count − 1 | (model, subject) MLE-fit + profile jobs | `python run_pl.py --n-workers 8` |
+| **Morris Screening** | `--n-workers N` | CPU count − 1 | Morris sample evaluations | `python run_morris.py --n-workers 8` |
+
+Use `--n-workers 1` on any of the four for serial execution (useful for
+debugging — verbose per-item progress is only printed in serial mode).
 
 ---
 
@@ -22,22 +27,21 @@ ABC rejection sampling is **embarrassingly parallel** — each parameter draw is
 ```bash
 python run_abc.py [OPTIONS]
 
---n-workers <N>           Number of parallel workers
-                          Default: 4
-                          Special: 0 = auto-detect CPU count
+--n-workers <N>           Number of parallel worker processes
+                          Default: CPU count - 1 (omit the flag for this)
 
 --max-attempts <N>        Total parameter draws (split across workers)
-                          Default: 500000
+                          Default: 200000
 
 --n-accept <N>            Target number of accepted samples
-                          Default: 2000
+                          Default: 1000
 ```
 
 ### Examples
 
 ```bash
-# Use all available CPU cores
-python run_abc.py --data data.csv --n-workers 0
+# Use the default (CPU count - 1) worker processes
+python run_abc.py --data data.csv
 
 # Use 8 cores, 1 million draws
 python run_abc.py --data data.csv --n-workers 8 --max-attempts 1000000
@@ -64,10 +68,8 @@ Least squares fits multiple subjects independently. The LS runner fits subjects 
 ```bash
 python run_ls.py [OPTIONS]
 
---n-workers <N>           Number of parallel workers (subjects)
-                          Default: auto-detect CPU count
-                          Special: 0 = serial (single-threaded)
-                          Special: 1 = serial (for testing)
+--n-workers <N>           Number of parallel worker processes (one subject fit per worker)
+                          Default: CPU count - 1 (omit the flag for this)
 
 --n-starts <N>            Multi-start initializations per subject
                           Default: 10
@@ -76,7 +78,7 @@ python run_ls.py [OPTIONS]
 ### Examples
 
 ```bash
-# Parallel across all cores (default)
+# Parallel across CPU count - 1 workers (default)
 python run_ls.py --data data.csv
 
 # Use 8 cores, 20 random starts per subject
@@ -84,10 +86,10 @@ python run_ls.py --data data.csv --n-workers 8 --n-starts 20
 
 # Serial mode (single-threaded, for debugging)
 python run_ls.py --data data.csv --n-workers 1
-
-# Specific subjects in parallel
-python run_ls.py --data data.csv --subjects 10066 10203 10220 --n-workers 4
 ```
+
+LS has no `--subjects` filter — it always fits every subject in `--data`;
+filter your input CSV if you want a subset.
 
 ### Performance Notes
 - **Speedup:** ~linear with subjects (if more subjects than workers)
@@ -97,62 +99,70 @@ python run_ls.py --data data.csv --subjects 10066 10203 10220 --n-workers 4
 
 ---
 
-## Profile Likelihood: Parallel MLE Search & Profile Scans
+## Profile Likelihood: Parallel Across (Model, Subject) Jobs
 
 ### How It Works
-Profile likelihood has two parallelizable phases:
-1. **MLE search:** Multi-start optimization across initial points
-2. **Profile scans:** Independent 1D scans per parameter
+Each **(model, subject) pair** — e.g. (time_dependent, CHID46) — is one
+independent job: global MLE search + every parameter's 1D profile scan for
+that subject under that model. `run_pl.py` builds the full job list across
+every selected model and subject, then dispatches all of them to a shared
+`ProcessPoolExecutor`, one job per worker. Within a single job, the MLE
+multi-start and profile scans still run serially (that work is not further
+split across workers) — the parallelism is across jobs, not within one.
 
 ### Options
 ```bash
 python run_pl.py [OPTIONS]
 
---n-workers <N>           Number of parallel workers
-                          Default: 4
+--n-workers <N>           Number of parallel worker processes
+                          Default: CPU count - 1 (omit the flag for this)
 
---mle-starts <N>          Multi-start initializations for global MLE
+--mle-starts <N>          Multi-start initializations for the global MLE
                           Default: 20
-                          (split across workers for parallelization)
 
 --n-points <N>            Grid points per parameter profile
-                          Default: 41
+                          Default: 30
 ```
 
 ### Examples
 
 ```bash
-# Use 8 cores, 40 MLE starts (5 per worker)
+# Use 8 workers -- up to 8 (model, subject) jobs running simultaneously
 python run_pl.py --data data.csv --n-workers 8 --mle-starts 40 --n-points 51
 
-# Coarse grid, few subjects, 4 cores
-python run_pl.py --data data.csv --subjects 10066 --n-workers 4 --n-points 21 --mle-starts 10
+# Coarse grid, one subject, serial (debugging)
+python run_pl.py --data data.csv --subjects 10066 --n-workers 1 --n-points 21 --mle-starts 10
 
-# High-resolution for publication (12 cores, 60 starts)
+# High-resolution for publication (12 workers, 60 starts)
 python run_pl.py --data data.csv --n-workers 12 --mle-starts 60 --n-points 61
 ```
 
 ### Performance Notes
-- **MLE phase speedup:** ~linear with workers (splits multi-start starts)
-- **Profile phase:** Serial per-subject, but subjects run in parallel
+- **Speedup:** ~linear with workers, up to the number of (model, subject) jobs (2 models × N subjects)
 - **Memory:** ~150MB per worker
-- **Bottleneck:** Re-optimization at each profile grid point
+- **Bottleneck:** Re-optimization at each profile grid point, within each job
 
-### Centering Comparison (Parallel)
+### Centering Comparison
 ```bash
 python run_pl_centering_comparison.py \
   --data data.csv \
   --subjects 10066 10203 \
-  --n-workers 8 \
   --n-points 41
 ```
+This is a separate, older script for comparing range-centered vs
+MLE-centered profile grids; it predates `--n-workers` on `run_pl.py` and
+does not itself take an `--n-workers` flag.
 
 ---
 
-## Morris Screening: Vectorized & Parallel
+## Morris Screening: Parallel Sample Evaluation
 
 ### How It Works
-Morris screening uses SALib, which vectorizes elementary effects sampling. The ODE solver runs on vectorized arrays, benefiting from NumPy's BLAS/LAPACK parallelization.
+SALib generates `N` Morris trajectories (each visiting every screened
+parameter once), producing a batch of sample rows to evaluate. Each row is
+an independent ODE-solve-and-summarize call, so `run_morris.py` evaluates
+the whole batch through a shared `ProcessPoolExecutor` when `--n-workers` >
+1 — one sample row per worker.
 
 ### Options
 ```bash
@@ -160,10 +170,12 @@ python run_morris.py [OPTIONS]
 
 --trajectories <N>        Number of Morris one-at-a-time paths
                           Default: 10
-                          (each trajectory vectorized)
 
 --levels <N>              Grid resolution per trajectory
                           Default: 4
+
+--n-workers <N>            Number of parallel worker processes
+                          Default: CPU count - 1 (omit the flag for this)
 
 --seed <SEED>             Random seed (for reproducibility)
                           Default: 42
@@ -172,41 +184,20 @@ python run_morris.py [OPTIONS]
 ### Examples
 
 ```bash
-# High-resolution sensitivity (50 trajectories)
-python run_morris.py --trajectories 50 --levels 5
+# High-resolution sensitivity (50 trajectories), parallel
+python run_morris.py --trajectories 50 --levels 5 --n-workers 8
 
-# Against real subject data, 25 trajectories
-python run_morris.py --data data.csv --subject 10066 --tau 11 --trajectories 25
+# Against real subject data
+python run_morris.py --data data.csv --subject 10066 --trajectories 25
 
-# Multiple models, fine grid
-python run_morris.py --models both --trajectories 30 --levels 6
+# Serial (debugging)
+python run_morris.py --n-workers 1
 ```
 
 ### Performance Notes
-- **Parallelization:** Vectorized via NumPy (use BLAS/LAPACK-optimized NumPy)
-- **Speedup:** Depends on NumPy build
-  - With OpenBLAS/MKL: ~2-4x on 4 cores
-  - With standard NumPy: minimal speedup
-- **Memory:** Low (~50MB total)
-- **Optimization:** Increase `--trajectories` for better estimates
-
-### Installing Optimized NumPy
-
-For maximum Morris speedup, install optimized NumPy:
-
-```bash
-# Linux (Ubuntu/Debian)
-sudo apt-get install python3-numpy-dbg libblas3 liblapack3 libopenblas0
-
-# macOS
-pip install numpy --upgrade  # Brew NumPy already optimized
-
-# Windows
-pip install mkl numpy  # Intel MKL backend
-
-# Or use Conda (all platforms)
-conda install numpy scipy numpy::mkl
-```
+- **Speedup:** ~linear with workers, up to `trajectories × (num_screened_params + 1)` sample rows
+- **Memory:** ~50MB per worker
+- **Optimization:** Increase `--trajectories` for better μ*/σ estimates; increase `--n-workers` to run the larger sample batch faster
 
 ---
 
@@ -223,23 +214,23 @@ python methods/least_squares/run_ls.py --data data.csv --n-workers 4
 # PL: 4 workers, moderate grid
 python methods/profile_likelihood/run_pl.py --data data.csv --n-workers 4 --n-points 31
 
-# Morris: Vectorized, high trajectories
-python methods/morris_screening/run_morris.py --trajectories 30
+# Morris: parallel evaluation, high trajectories
+python methods/morris_screening/run_morris.py --trajectories 30 --n-workers 4
 ```
 
 ### Workstation (8+ cores)
 ```bash
-# ABC: All cores
-python methods/abc/run_abc.py --data data.csv --n-workers 0 --max-attempts 1000000
+# ABC: default is already CPU count - 1; explicit --n-workers overrides it
+python methods/abc/run_abc.py --data data.csv --n-workers 8 --max-attempts 1000000
 
-# LS: All cores
-python methods/least_squares/run_ls.py --data data.csv --n-workers 0 --n-starts 20
+# LS
+python methods/least_squares/run_ls.py --data data.csv --n-workers 8 --n-starts 20
 
-# PL: All cores, fine grid
+# PL: fine grid
 python methods/profile_likelihood/run_pl.py --data data.csv --n-workers 8 --mle-starts 60 --n-points 61
 
-# Morris: Fine resolution
-python methods/morris_screening/run_morris.py --trajectories 50 --levels 6
+# Morris: fine resolution
+python methods/morris_screening/run_morris.py --trajectories 50 --levels 6 --n-workers 8
 ```
 
 ### Resource-Constrained (1-2 cores, limited RAM)
@@ -254,7 +245,7 @@ python methods/least_squares/run_ls.py --data data.csv --n-workers 1 --n-starts 
 python methods/profile_likelihood/run_pl.py --data data.csv --n-workers 1 --n-points 21
 
 # Morris: Serial
-python methods/morris_screening/run_morris.py --trajectories 10
+python methods/morris_screening/run_morris.py --trajectories 10 --n-workers 1
 ```
 
 ---
@@ -286,7 +277,7 @@ ps aux | grep "run_" | awk '{print $6 " pages"}'
 | ABC | ~95% (busy) | 50 MB | 200 MB total |
 | LS | ~80% (I/O) | 100 MB | 400 MB total |
 | PL | ~85% (compute) | 150 MB | 600 MB total |
-| Morris | Vectorized | 50 MB | (shared cores) |
+| Morris | ~90% (busy) | 50 MB | 200 MB total |
 
 ---
 
@@ -344,10 +335,15 @@ results = Parallel(n_jobs=n_workers)(
 
 ## Summary
 
-All methods support multicore processing via command-line options. Default settings auto-detect available cores. Typical speedup is **~0.8-0.9× per core** (80-90% efficiency) due to overhead and I/O.
+All four methods (ABC, LS, PL, Morris) support multicore processing via the
+same `--n-workers` command-line option. Omitting the flag defaults to CPU
+count − 1 worker processes. Typical speedup is **~0.8–0.9× per core**
+(80–90% efficiency) due to process-spawn overhead and I/O.
 
-**Best practice:** Use all available cores (`--n-workers 0` or omit) for maximum performance.
+**Best practice:** Omit `--n-workers` (defaults to CPU count − 1) for
+near-maximum performance while leaving one core free for the OS; pass
+`--n-workers 1` only when debugging.
 
 ---
 
-**Last Updated:** 2026-07-17
+**Last Updated:** 2026-07-23

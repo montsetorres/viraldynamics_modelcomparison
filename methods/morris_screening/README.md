@@ -19,27 +19,29 @@ Result: Quick, global ranking of influence (suitable for 10+ parameters).
 
 ## Parameters Screened
 
-### Time-Dependent Model (10 parameters)
+By default, c, V₀, T₀ are **fixed** at the paper values and left out of the
+screen (I₀ is never screened, with or without any flag) — matching the
+ABC/LS/PL default convention. Pass `--free-all` to also screen c, V₀, T₀,
+or `--fix NAME VALUE` to pin any other parameter (e.g. tau, d) and drop it
+from the screen instead.
 
-**Free ABC parameters (6):**
-- β₀ (log-uniform)
-- β∞ (log-uniform)
-- k (uniform)
-- δ (uniform)
-- p (log-uniform)
-- d (uniform)
+### Time-Dependent Model (7 parameters by default)
 
-**Grid-searched:**
-- τ (1–30 days)
+- β₀ (log-uniform), β∞ (log-uniform), k (uniform), τ (uniform, 0–30 days), δ (uniform), p (log-uniform), d (uniform)
+- With `--free-all`, +3: c (log-uniform, 1–100 /day), V₀ (log-uniform, 10⁻⁵–10⁻¹ vRNA/ml), T₀ (log-uniform, 10³–10⁵ cells/ml) — 10 total
 
-**Nominally fixed (freed for screening):**
-- c (log-uniform): 5–50 /day
-- V₀ (log-uniform): 10⁻⁵–10⁻¹ vRNA/ml
-- T₀ (log-uniform): 10³–10⁵ cells/ml
+### Constant-Beta Model (4 parameters by default)
 
-### Constant-Beta Model (7 parameters)
+- β₀, δ, p, d (no β∞, k, τ — β(t) = β₀ only)
+- With `--free-all`, +3: c, V₀, T₀ (same ranges as above) — 7 total
 
-Same, except no β∞, k (β(t) = β₀ only).
+```bash
+# Also screen c, V0, T0
+python run_morris.py --free-all
+
+# Pin d and drop it from the screen
+python run_morris.py --fix d 0.031
+```
 
 ## Data & Usage
 
@@ -56,16 +58,19 @@ Both models run by default (time-dependent and constant-beta).
 
 ### Real Subject Data
 
-Screen against one subject's observations:
+Screen against one subject's observations (any CSV path works, not just
+files under `data/`):
 
 ```bash
 python run_morris.py \
   --data ../../data/example_data.csv \
-  --subject 10066 \
-  --tau 11
+  --subject 10066
 ```
 
-(Must specify `--tau` for time-dependent model when fitting real data)
+Note: `--tau` is accepted and recorded in `run_config.json` for reference,
+but does not currently constrain the screen — τ is already one of the
+screened parameters for the time-dependent model (continuous, 0–30 days),
+so a fixed nominal τ isn't needed to run it.
 
 ## Settings & Parameters
 
@@ -78,14 +83,22 @@ python run_morris.py [OPTIONS]
                             time_dependent, constant_beta, or both
                             Default: both
 
--d, --data <PATH>          Data CSV file (PIN, time, LogVL)
+-d, --data <PATH>          Data CSV file (PIN, time, LogVL); any path
                             Default: synthetic (paper default params)
 
 -s, --subject <ID>         Subject ID to screen (requires --data)
                             Default: None
 
---tau <VALUE>              Transition time (days, required for real data)
+--tau <VALUE>              Recorded for reference only; does not currently
+                            constrain the screen (see note above)
                             Default: None
+```
+
+### Parameter fixing
+
+```bash
+--free-all                  Also screen c, V0, T0 (fixed at paper values by default). I0 is never screened.
+--fix <NAME> <VALUE>        Pin an extra parameter and drop it from the screen, e.g. --fix d 0.031. Repeatable.
 ```
 
 ### Algorithm Options
@@ -96,6 +109,10 @@ python run_morris.py [OPTIONS]
 
 -l, --levels <N>          Grid resolution within each trajectory
                             Default: 4 (reasonable; increase for finer grid)
+
+--n-workers <N>            Parallel worker processes, one Morris sample
+                            evaluation per worker
+                            Default: CPU count - 1
 ```
 
 ### Output Options
@@ -138,7 +155,6 @@ python run_morris.py --models constant_beta --trajectories 15
 python run_morris.py \
   --data ../../data/example_data.csv \
   --subject 10066 \
-  --tau 11 \
   --models time_dependent \
   --trajectories 25
 ```
@@ -150,6 +166,16 @@ python run_morris.py \
   --subject 10203 \
   --models constant_beta \
   --trajectories 25
+```
+
+### Also screen c, V0, T0, run in parallel
+```bash
+python run_morris.py --free-all --n-workers 8
+```
+
+### Pin d, screen everything else
+```bash
+python run_morris.py --fix d 0.031
 ```
 
 ## Expected Outputs
@@ -168,13 +194,17 @@ results/morris_screening/
 
 ### Elementary Effects CSV
 
+One row per Morris sample point: the decoded parameter values SALib sampled
+and the resulting model output (mean log₁₀ viral load over the time grid).
+SALib's `morris_analyze` only exposes the aggregated μ*/σ per parameter
+(the Summary CSV below), not raw per-trajectory elementary effects, so this
+file is the raw sample data instead:
+
 ```
-parameter,trajectory,effect
-beta0,1,0.042
-beta_inf,1,0.018
-k,1,0.0031
+sample,beta0,beta_inf,k,tau,delta,p,d,output_mean_log10_VL
+0,3.1e-6,2.4e-8,0.21,14.0,0.65,1.2e4,0.05,4.83
+1,8.7e-7,1.1e-9,0.05,3.0,1.40,3.4e5,0.15,6.12
 ...
-(N*k total rows)
 ```
 
 ### Summary CSV
@@ -251,26 +281,23 @@ Scatter plot:
 
 When screening against real subject data:
 
-1. **Pre-fit LS/ABC** to estimate parameters (especially τ)
-2. **Use best-fit τ** in Morris call (required for time-dependent model)
-3. **Interpret differently:** Now screening around data-inferred nominal, not paper defaults
+1. **Pre-fit LS/ABC** first to get a sense of expected parameter ranges
+2. **Screen against that subject's observation times** (`t_obs`), which shapes the sensitivity results
+3. **Interpret differently:** Now screening around real observation times, not the synthetic default grid
 4. **Expect different patterns:** Real data noise may dampen some effects
 
 Example workflow:
 
 ```bash
-# Step 1: Fit
+# Step 1: Fit (for context / sanity check on parameter ranges)
 cd methods/least_squares
-python run_ls.py --data ../../data/example_data.csv --subjects 10066 --no-plots
+python run_ls.py --data ../../data/example_data.csv
 
-# Step 2: Read tau from ls_fit_summary.csv (e.g., tau = 11.3)
-
-# Step 3: Screen
+# Step 2: Screen against that subject's actual observation times
 cd ../morris_screening
 python run_morris.py \
   --data ../../data/example_data.csv \
   --subject 10066 \
-  --tau 11.3 \
   --models time_dependent \
   --trajectories 25
 ```
@@ -282,4 +309,4 @@ python run_morris.py \
 
 ---
 
-**Last Updated:** 2026-07-17
+**Last Updated:** 2026-07-23

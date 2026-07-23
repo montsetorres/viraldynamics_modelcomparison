@@ -74,10 +74,22 @@ Usage
 """
 from __future__ import annotations
 
+# Must happen before numpy is imported (including transitively) so BLAS
+# libraries pick up the 1-thread setting -- otherwise each worker *process*
+# spawned by --n-workers below would also spawn multiple BLAS *threads* and
+# oversubscribe the CPU.
+import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import argparse
 import csv
 import math
 import sys
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -90,7 +102,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "core"))
 
 from data_loader import SubjectData
 from ls_config import LSModelSpec
-from ls_optimizer import fit_all_subjects, LSResult
+from ls_optimizer import fit_subject, fit_all_subjects, LSResult
 
 # ── palette (grey-lavender) ──────────────────────────────────────────────────
 PLUM   = "#3D3268"
@@ -705,7 +717,46 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed",      type=int, default=42)
     p.add_argument("--out-dir",   default=str(RESULTS_ROOT))
     p.add_argument("--verbose",   action="store_true")
+    p.add_argument("--n-workers", type=int, default=None,
+                   help="Parallel worker processes, one subject fit per "
+                        "worker. Default = CPU count - 1. Set to 1 for "
+                        "serial execution (useful for debugging).")
     return p.parse_args()
+
+
+# ── parallel fitting ─────────────────────────────────────────────────────────
+def _fit_one_subject(args: tuple) -> tuple[str, LSResult | None, str | None]:
+    """Worker: fit one subject. Must be at module scope to pickle cleanly
+    across processes (required by the spawn start-method used on Windows).
+    Returns (subject_id, result_or_None, error_traceback_or_None) so a single
+    failed fit is reported and skipped instead of killing the whole pool."""
+    subject, spec, method, n_starts, seed = args
+    try:
+        r = fit_subject(subject, spec, method=method, n_starts=n_starts,
+                        seed=seed, verbose=False)
+        return subject.subject_id, r, None
+    except Exception:
+        return subject.subject_id, None, traceback.format_exc()
+
+
+def _fit_all_subjects_parallel(
+    subjects: list[SubjectData], spec: LSModelSpec,
+    method: str, n_starts: int, seed: int, n_workers: int,
+) -> list[LSResult]:
+    """Fit every subject independently, one per worker process."""
+    tasks = [(s, spec, method, n_starts, seed) for s in subjects]
+    results_map: dict[str, LSResult] = {}
+    with ProcessPoolExecutor(max_workers=n_workers) as ex:
+        futures = {ex.submit(_fit_one_subject, t): t[0].subject_id for t in tasks}
+        for fut in as_completed(futures):
+            sid, r, err = fut.result()
+            if r is not None:
+                results_map[sid] = r
+                print(f"  ✓ {sid}")
+            else:
+                print(f"  ✗ {sid} FAILED:\n{err}")
+    # Preserve the original subject order; drop any that failed.
+    return [results_map[s.subject_id] for s in subjects if s.subject_id in results_map]
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -755,13 +806,18 @@ def main() -> None:
     subjects_map = {s.subject_id: s for s in subjects}
     out_root     = Path(args.out_dir)
 
+    n_workers = args.n_workers
+    if n_workers is None:
+        n_workers = max(1, (os.cpu_count() or 1) - 1)
+
     # Shared axis limits for all grid plots (same time & VL scale everywhere).
     xlim, ylim = _global_axis_limits(subjects)
 
     d_status = f"d fixed at {fix_extra['d']} /day" if "d" in fix_extra else "d FREE (estimated)"
     free_all_status = "c/V0/T0 FREE (--free-all)" if args.free_all else "c/V0/T0 fixed at paper values"
     print(f"Method: {args.method}  |  starts: {args.n_starts}  "
-          f"|  seed: {args.seed}  |  {d_status}  |  {free_all_status}\n")
+          f"|  seed: {args.seed}  |  {d_status}  |  {free_all_status}  "
+          f"|  n_workers: {n_workers}\n")
 
     # Collect AIC/BIC/R2 for both models to enable cross-model comparison.
     model_metrics: dict[str, dict] = {}
@@ -781,13 +837,22 @@ def main() -> None:
         print(f"  Free params ({len(spec.free_names)}): {spec.free_names}")
         print(f"  Fixed params: {spec.fixed_values}\n")
 
-        results = fit_all_subjects(
-            subjects, spec,
-            method=args.method,
-            n_starts=args.n_starts,
-            seed=args.seed,
-            verbose=args.verbose,
-        )
+        if n_workers > 1 and len(subjects) > 1:
+            print(f"  Fitting {len(subjects)} subjects across {n_workers} "
+                  f"worker processes...")
+            results = _fit_all_subjects_parallel(
+                subjects, spec,
+                method=args.method, n_starts=args.n_starts,
+                seed=args.seed, n_workers=n_workers,
+            )
+        else:
+            results = fit_all_subjects(
+                subjects, spec,
+                method=args.method,
+                n_starts=args.n_starts,
+                seed=args.seed,
+                verbose=args.verbose,
+            )
 
         model_metrics[key] = {}
         for r in results:

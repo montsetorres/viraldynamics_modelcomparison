@@ -76,9 +76,22 @@ small subject subset and a modest --n-points, then scale up.
 """
 from __future__ import annotations
 
+# Must happen before numpy is imported (including transitively) so BLAS
+# libraries pick up the 1-thread setting -- otherwise each worker *process*
+# spawned by --n-workers below would also spawn multiple BLAS *threads* and
+# oversubscribe the CPU.
+import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import argparse
 import json
 import sys
+import time
+import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -421,7 +434,38 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-plots", action="store_true")
     p.add_argument("--no-scipy", action="store_true",
                    help="force the RK4 / numpy fallback integrator")
+    p.add_argument("--n-workers", type=int, default=None,
+                   help="Parallel worker processes, one (model, subject) "
+                        "MLE-fit + profile-scan job per worker. Default = "
+                        "CPU count - 1. Set to 1 for serial execution "
+                        "(useful for debugging).")
     return p.parse_args()
+
+
+# ── parallel fitting ─────────────────────────────────────────────────────────
+def _run_profile_task(task: dict) -> dict:
+    """Worker: MLE fit + profile every free parameter for one (model,
+    subject) pair. Must be at module scope to pickle cleanly across
+    processes (required by the spawn start-method used on Windows). Returns
+    a plain dict (never raises) so one failed fit is reported and skipped,
+    not fatal to the whole pool."""
+    try:
+        spec = ModelSpec.from_json(task["priors_path"], overrides=task["overrides"])
+        run = run_profiles(
+            task["subject"], spec,
+            names=task["params"],
+            n_points=task["n_points"],
+            n_starts=task["n_starts"],
+            mle_starts=task["mle_starts"],
+            seed=task["seed"],
+            use_scipy=not task["no_scipy"],
+            verbose=False,
+        )
+        return {"key": task["key"], "pin": task["subject"].subject_id,
+                "ok": True, "run": run, "error": None}
+    except Exception:
+        return {"key": task["key"], "pin": task["subject"].subject_id,
+                "ok": False, "run": None, "error": traceback.format_exc()}
 
 
 # ── main ───────────────────────────────────────────────────────────────────────
@@ -474,8 +518,17 @@ def main() -> None:
         "params":     args.params,
     }
 
-    # model_key -> {pin: ProfileRun}
-    model_runs: dict[str, dict] = {}
+    n_workers = args.n_workers
+    if n_workers is None:
+        n_workers = max(1, (os.cpu_count() or 1) - 1)
+
+    # Resolve each model's spec once (prints its header, writes the resolved
+    # config), then build the full task list across all (model, subject)
+    # pairs so they can be dispatched to a single shared worker pool.
+    model_runs: dict[str, dict] = {}          # model_key -> {pin: ProfileRun}
+    model_dirs: dict[str, Path] = {}
+    specs: dict[str, ModelSpec] = {}
+    tasks: list[dict] = []
 
     for key in args.models:
         cfg = MODEL_CONFIGS[key]
@@ -505,24 +558,69 @@ def main() -> None:
 
         model_dir = out_root / key
         _write_resolved_config(spec, priors_pth, run_settings, model_dir)
-
-        per_subject_summaries = []
         model_runs[key] = {}
+        model_dirs[key] = model_dir
+        specs[key] = spec
 
         for subject in subjects:
-            print(f"\n--- [{key}] {subject.subject_id} "
-                  f"({len(subject)} data points) ---")
+            tasks.append({
+                "key": key, "subject": subject,
+                "priors_path": str(priors_pth), "overrides": overrides,
+                "params": args.params, "n_points": args.n_points,
+                "n_starts": args.n_starts, "mle_starts": args.mle_starts,
+                "seed": args.seed, "no_scipy": args.no_scipy,
+            })
+
+    n_tasks = len(tasks)
+    print(f"\n{n_tasks} (model, subject) PL job(s) to run, "
+          f"{n_workers} worker process(es)")
+
+    if n_workers > 1 and n_tasks > 1:
+        # Parallel: every (model, subject) MLE-fit + profile-scan is an
+        # independent job, dispatched one per worker process.
+        t0 = time.time()
+        completed = 0
+        with ProcessPoolExecutor(max_workers=n_workers) as ex:
+            futures = {ex.submit(_run_profile_task, t): t for t in tasks}
+            for fut in as_completed(futures):
+                result = fut.result()
+                completed += 1
+                elapsed = time.time() - t0
+                tag = f"[{result['key']}] {result['pin']}"
+                if result["ok"]:
+                    model_runs[result["key"]][result["pin"]] = result["run"]
+                    print(f"  done   {completed}/{n_tasks}  {tag}  "
+                          f"chi2={result['run'].mle.chi2:.3f}  ({elapsed:.0f}s elapsed)")
+                else:
+                    print(f"  FAILED {completed}/{n_tasks}  {tag}  "
+                          f"({elapsed:.0f}s elapsed)\n{result['error']}")
+    else:
+        # Serial (default when there's only one job, or --n-workers 1).
+        for t in tasks:
+            spec = specs[t["key"]]
+            print(f"\n--- [{t['key']}] {t['subject'].subject_id} "
+                  f"({len(t['subject'])} data points) ---")
             run = run_profiles(
-                subject, spec,
-                names=args.params,
-                n_points=args.n_points,
-                n_starts=args.n_starts,
-                mle_starts=args.mle_starts,
-                seed=args.seed,
-                use_scipy=not args.no_scipy,
+                t["subject"], spec,
+                names=t["params"],
+                n_points=t["n_points"],
+                n_starts=t["n_starts"],
+                mle_starts=t["mle_starts"],
+                seed=t["seed"],
+                use_scipy=not t["no_scipy"],
                 verbose=True,
             )
-            model_runs[key][subject.subject_id] = run
+            model_runs[t["key"]][t["subject"].subject_id] = run
+
+    # Serial write-out (CSVs + plots) -- cheap I/O, same regardless of how
+    # the fitting itself was dispatched.
+    for key in args.models:
+        model_dir = model_dirs[key]
+        per_subject_summaries = []
+        for subject in subjects:
+            run = model_runs[key].get(subject.subject_id)
+            if run is None:
+                continue
             per_subject_summaries.append(
                 _write_subject(run, model_dir, make_plots=not args.no_plots)
             )

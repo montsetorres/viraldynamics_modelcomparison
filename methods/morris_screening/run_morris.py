@@ -29,9 +29,20 @@ Usage
 """
 from __future__ import annotations
 
+# Must happen before numpy is imported (including transitively) so BLAS
+# libraries pick up the 1-thread setting -- otherwise each worker *process*
+# spawned by --n-workers below would also spawn multiple BLAS *threads* and
+# oversubscribe the CPU.
+import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import argparse
 import json
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -198,6 +209,28 @@ def _model_output_constant_beta(
 
 
 # ---------------------------------------------------------------------------
+# Parallel model evaluation
+# ---------------------------------------------------------------------------
+# ``decoder`` above is a closure, which can't be pickled to a worker
+# process. The worker instead re-derives it from (model, free_extra,
+# fixed_extra) -- all plain, picklable data -- which is cheap (just
+# rebuilding a handful of (name, bounds) tuples), not a real cost.
+
+def _eval_one(args: tuple) -> float:
+    """Worker: evaluate the model output for one Morris sample row. Must be
+    at module scope to pickle cleanly across processes (required by the
+    spawn start-method used on Windows)."""
+    model, x_row, t_obs, free_extra, fixed_extra = args
+    if model == "time_dependent":
+        _, _, decoder = _get_time_dependent_specs(free_extra, fixed_extra)
+        model_output = _model_output_time_dependent
+    else:
+        _, _, decoder = _get_constant_beta_specs(free_extra, fixed_extra)
+        model_output = _model_output_constant_beta
+    return model_output(x_row, t_obs, decoder)
+
+
+# ---------------------------------------------------------------------------
 # Morris screening engine
 # ---------------------------------------------------------------------------
 
@@ -210,6 +243,7 @@ def run_morris_screening(
     seed: int = 42,
     free_extra: tuple[str, ...] = (),
     fixed_extra: dict[str, float] | None = None,
+    n_workers: int = 1,
 ) -> dict:
     """
     Run Morris elementary effects screening.
@@ -223,6 +257,7 @@ def run_morris_screening(
         seed : Random seed
         free_extra : extra nominally-fixed params to screen too, e.g. ("c","V0","T0")
         fixed_extra : extra params to pin at a value and drop from the screen
+        n_workers : parallel worker processes for model evaluation (1 = serial)
 
     Returns:
         Dictionary with results (mu_star, sigma, etc.)
@@ -247,10 +282,16 @@ def run_morris_screening(
     rng = np.random.default_rng(seed)
     X = morris_sample(problem, N=trajectories, num_levels=levels, seed=rng)
 
-    # Evaluate model at each sample point
-    Y = np.zeros(len(X))
-    for i, x_row in enumerate(X):
-        Y[i] = model_output(x_row, t_obs, decoder)
+    # Evaluate model at each sample point (independent, embarrassingly
+    # parallel -- one process per row when n_workers > 1).
+    if n_workers > 1 and len(X) > 1:
+        tasks = [(model, x_row, t_obs, free_extra, fixed_extra or {}) for x_row in X]
+        with ProcessPoolExecutor(max_workers=n_workers) as ex:
+            Y = np.array(list(ex.map(_eval_one, tasks)))
+    else:
+        Y = np.zeros(len(X))
+        for i, x_row in enumerate(X):
+            Y[i] = model_output(x_row, t_obs, decoder)
 
     # Analyze
     Si = morris_analyze(problem, X, Y, conf_level=0.95, print_to_console=False)
@@ -402,7 +443,18 @@ def main():
              "screen, e.g. --fix d 0.031. Repeatable.",
     )
 
+    parser.add_argument(
+        "--n-workers", type=int, default=None,
+        help="Parallel worker processes, one Morris sample evaluation per "
+             "worker. Default = CPU count - 1. Set to 1 for serial "
+             "execution (useful for debugging).",
+    )
+
     args = parser.parse_args()
+
+    n_workers = args.n_workers
+    if n_workers is None:
+        n_workers = max(1, (os.cpu_count() or 1) - 1)
 
     fixed_extra: dict[str, float] = {}
     if args.fix:
@@ -458,6 +510,7 @@ def main():
     if fixed_extra:
         print(f"  Extra fixed params: {fixed_extra}")
     print(f"  c/V0/T0: {'FREE (--free-all)' if args.free_all else 'fixed at paper values'}")
+    print(f"  n_workers: {n_workers}")
     for model in models:
         print(f"\n  {model.replace('_', ' ').title()}...", end=" ", flush=True)
         run_morris_screening(
@@ -469,6 +522,7 @@ def main():
             seed=args.seed,
             free_extra=free_extra,
             fixed_extra=fixed_extra,
+            n_workers=n_workers,
         )
         print("✓")
 
@@ -483,6 +537,7 @@ def main():
         "tau": args.tau,
         "free_all": args.free_all,
         "fixed_extra": fixed_extra,
+        "n_workers": n_workers,
         "output_dir": str(args.out_dir),
     }
     with open(args.out_dir / "run_config.json", "w") as f:
